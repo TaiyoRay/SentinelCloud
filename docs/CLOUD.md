@@ -1,7 +1,8 @@
 # Sentinel Cloud
 
-A **separate desktop app** (Windows / macOS / Linux) — a fork of SentinelX Desktop whose
-vault lives in an account on the home server and syncs between computers, zero-knowledge.
+A **separate app** — desktop (Windows / macOS / Linux, a fork of SentinelX Desktop) and
+Android (`android/`, a fork of SentinelX Android) — whose vault lives in an account on the
+home server and syncs between devices, zero-knowledge.
 Accounts are invite-only (join codes). **SentinelX itself (phone and desktop) is not part of
 it and stays fully offline.** Records come over from SentinelX once, by importing a Migration
 Seal (merge only).
@@ -73,8 +74,8 @@ record  ─AES-256-GCM(vault key, AAD "item:<uid>")─▶ blob     picture ─AE
 
 ## Sync rules
 
-- Every synced record has a `uid` (desktop-only field on the 8 synced entities; the phone's
-  Gson drops it). Local `id`s stay per-device. The item plaintext is the record with `id`/`uid`
+- Every synced record has a `uid` (a field on the 8 synced entities; a Room column on the
+  Sentinel Cloud phone, DB v12; SentinelX's own Gson drops it). Local `id`s stay per-device. The item plaintext is the record with `id`/`uid`
   blanked (a ledger row carries its account's uid instead of `accountId`), serialised with
   nulls, so the same record hashes the same on every computer.
 - Not synced: cash book and bank book (moved to Argus; their rows wait for the hand-off export).
@@ -109,3 +110,21 @@ cursor, more, head}` · `POST sync {items[{uid, baseSeq, blob | deleted}]}` → 
 seq | conflict}]}` · `POST blobs/missing {names}` · `PUT/GET blobs/<name>` · admin:
 `GET/POST admin/invites`, `DELETE admin/invites/<code>`, `GET admin/users`,
 `POST admin/users/<name>/disabled {disabled}`. Bearer token auth; sessions slide to 90 days.
+
+## The phone (`android/`)
+
+Same crypto, same items, same sync rules — `CloudCrypto` / `CloudItems` / `CloudSync` are
+ports of the desktop files and must stay identical. What only the phone has to do (details in
+`android/CLAUDE.md`):
+
+- **Room, not a JSON document.** Unique indexes + REPLACE can't hold two records with one key,
+  which the desktop can. Before every write the phone renames the later uid `… (2)` (folders:
+  one record kept, a locked one preferred) and sends the rename back out, so all devices end
+  up with both records under distinct names.
+- **One Room transaction per round**, diff writes only.
+- **Unlock:** account password at sign-in, then fingerprint / screen lock (the SentinelX Seal).
+  A Keystore canary invalidated by biometric enrolment makes the Seal ask for the account
+  password again whenever the phone's fingerprints change.
+- **Syncs only while unlocked:** on unlock, 3 s after a change, every minute.
+- **Remove this phone** wipes the phone's records and pictures; the account is untouched.
+

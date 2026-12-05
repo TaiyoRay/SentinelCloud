@@ -1,0 +1,34 @@
+*.iml
+.gradle
+/local.properties
+/.idea/caches
+/.idea/libraries
+/.idea/modules.xml
+/.idea/workspace.xml
+/.idea/navEditor.xml
+/.idea/assetWizardSettings.xml
+.DS_Store
+/build
+/captures
+.externalNativeBuild
+.cxx
+local.properties
+.kotlin
+
+# Signing — NEVER commit these. The keystore and its passwords are the app's
+# release identity; a leak lets anyone ship a malicious "update" signed as you.
+# In CI they come from GitHub Actions secrets, decoded at build time only.
+*.jks
+*.keystore
+keystore.properties
+key.properties
+# Build outputs that can land at the repo root (CI renames the APK there).
+*.apk
+*.aab
+
+# Stale source snapshot kept only because there was no version control.
+# Git supersedes it — safe to delete once a build is verified.
+app/src/main.zip
+
+# Do NOT ignore app/schemas/ — Room's exported schemas are the baseline every
+# future migration is validated against and must be committed.

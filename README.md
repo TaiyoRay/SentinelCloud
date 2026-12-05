@@ -15,12 +15,18 @@ private home server and synced between your computers.
 - **Coming from SentinelX?** Export a Migration Seal (`.sxv`) in SentinelX, then use
   Import Migration Seal here. It is merged into the account; nothing is overwritten.
 
+There is an **Android app** too ([`android/`](android/README.md)): the same vault on your phone,
+with fingerprint unlock, camera scanning and autofill.
+
 SentinelX itself (Android and desktop) stays fully offline and is not part of this app.
 
 ## Install
 
 Download from the [latest release](https://github.com/TaiyoRay/SentinelCloud/releases/latest):
-Windows `.msi`/`.exe`, Linux `.deb`/`.rpm`/`.tar.gz`, macOS (Apple Silicon) `.dmg`.
+Windows `.msi`/`.exe`, Linux `.deb`/`.rpm`/`.tar.gz`, macOS (Apple Silicon) `.dmg`, Android `.apk`.
+
+- **Android** — open the `.apk` on the phone and allow installs from your browser or file
+  manager when asked. Sign in with your account, then unlock with your fingerprint.
 
 - **Windows** — SmartScreen says *"Windows protected your PC"*: **More info → Run anyway**.
 - **macOS** — the `.dmg` is not notarized, so Gatekeeper blocks the first launch. Clear it once:

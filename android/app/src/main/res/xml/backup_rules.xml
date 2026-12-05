@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    🛡️ Pre-API-31 backup policy (ignored on API 31+, see data_extraction_rules.xml).
+
+    android:allowBackup="false" is the real enforcement; these excludes are
+    defence in depth so that re-enabling allowBackup by accident does not
+    immediately start shipping the vault to Google Drive.
+
+    The only intended way data leaves this device is an explicit user-initiated
+    Migration Seal export, which is AES-256-GCM encrypted with a password.
+-->
+<full-backup-content>
+    <exclude domain="database" path="." />
+    <exclude domain="file" path="." />
+    <exclude domain="sharedpref" path="." />
+    <exclude domain="external" path="." />
+    <exclude domain="root" path="." />
+</full-backup-content>

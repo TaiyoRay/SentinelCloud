@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <uses-permission android:name="android.permission.USE_FINGERPRINT" />
+
+    <!--
+        🌐 NETWORK: Sentinel Cloud talks to exactly one place, the account's server
+        (HTTPS only: usesCleartextTraffic is off). Everything it sends is sealed with
+        AES-256-GCM on the phone first; see cloud/CloudCrypto.kt.
+
+        ACCESS_NETWORK_STATE stays removed (ML Kit merges it in; nothing here needs it),
+        and ML Kit's telemetry transport is still stripped below, so the only traffic
+        is the sync.
+    -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
+
+    <!-- enableOnBackInvokedCallback: predictive back. On Android 14+ the back
+         gesture drags the nav pop transition interactively — the previous screen
+         peeks in from the left and the swipe can be reversed mid-flight. -->
+    <application
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:enableOnBackInvokedCallback="true"
+        android:fullBackupContent="@xml/backup_rules"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:usesCleartextTraffic="false"
+        android:theme="@style/Theme.SentinelX">
+
+        <!--
+            🛡️ Strip the telemetry transport machinery that ML Kit drags in.
+            Without TransportBackendDiscovery no upload backend exists, so ML Kit's
+            usage telemetry is dropped on the phone, and nothing wakes the app to flush it.
+
+            NOTE: if on-device OCR ever misbehaves, these three are the first thing
+            to re-enable — the permission removals above are what actually enforce
+            offline, and they are independent of these.
+        -->
+        <service
+            android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery"
+            tools:node="remove" />
+        <service
+            android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService"
+            tools:node="remove" />
+        <receiver
+            android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.AlarmManagerSchedulerBroadcastReceiver"
+            tools:node="remove" />
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:theme="@style/Theme.SentinelX">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name="com.yalantis.ucrop.UCropActivity"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.SentinelX.UCrop" />
+
+        <!--
+            🗝️ AUTOFILL — SentinelX as the device's password autofill provider.
+            Entirely on-device OS IPC: no network, no new uses-permissions.
+            android:permission below is the SYSTEM's requirement to bind to us
+            (only the OS holds BIND_AUTOFILL_SERVICE), not a permission we use.
+            Both activities are unexported: they are reachable only through the
+            PendingIntents this service itself creates.
+        -->
+        <service
+            android:name=".autofill.SentinelAutofillService"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_AUTOFILL_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.autofill.AutofillService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.autofill"
+                android:resource="@xml/autofill_service" />
+        </service>
+
+        <activity
+            android:name=".autofill.AutofillAuthActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:theme="@style/Theme.SentinelX.Translucent" />
+
+        <activity
+            android:name=".autofill.AutofillSaveActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:theme="@style/Theme.SentinelX.Translucent" />
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
+    </application>
+
+</manifest>

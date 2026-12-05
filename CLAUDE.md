@@ -5,6 +5,7 @@
 Same vault, same panes, same Obsidian Court look; the difference is that the vault belongs to
 an **account on the home server** and syncs between computers, zero-knowledge.
 Built so one person with several computers keeps one vault instead of several that drift apart.
+Since 2026-12-06 there is also a phone app in `android/` (same account, same engine).
 
 **Read `docs/CLOUD.md` first** — crypto, sync rules, this computer's copy, server runbook,
 wire protocol. The short version of what differs from SentinelX Desktop:
@@ -18,7 +19,7 @@ wire protocol. The short version of what differs from SentinelX Desktop:
 | Imports | Migration Seals **merge only** — Replace would delete records on every computer |
 | Bridge | Off (SentinelX owns the extension, native host and socket). `browser-extension/` and the bridge code are still in the tree, unreachable |
 | Server | `cloud-server/` here is the one copy. Default address `https://sentinelcloud.indraprasthaserver.in` |
-| Phone | Not part of it. The Android app stays offline; Migration Seals carry records over |
+| Phone | **`android/`** — Sentinel Cloud for Android (2026-12-06), a fork of SentinelX Android with the same engine. Read `android/CLAUDE.md`. SentinelX Android itself stays offline |
 
 Keep `core/format/VaultMerge.kt` byte-identical (apart from package/comment) with the
 phone's and SentinelX Desktop's copies — the merge identities are shared.
