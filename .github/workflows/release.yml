@@ -1,0 +1,202 @@
+name: Build & Release
+
+# Builds installers for Windows, Linux and macOS, and — on a version tag — publishes
+# them all as a single public GitHub Release anyone can download.
+#
+# WHY SEPARATE BUILD JOBS PER OS
+# jpackage cannot cross-compile: it only builds installers for the OS it runs on. So
+# the Windows .msi/.exe build on a Windows runner, the Linux .deb/.rpm on a Linux
+# runner, and the macOS .dmg on macOS runners (one per CPU architecture). A final job
+# gathers everything and attaches it to one release, which also avoids the build jobs
+# racing to create the same release.
+#
+# HOW TO GET THE FILES
+#   • Test build:   Actions tab → "Build & Release" → "Run workflow".
+#                   Results land under the run's "Artifacts" (login required, 90-day expiry).
+#   • Public release: push a version tag and everything builds AND is published:
+#                       git tag v1.0.0
+#                       git push origin v1.0.0
+#                   The installers then live at /releases as permanent public download
+#                   links — no login, no expiry (repo must be public to share widely).
+
+on:
+  workflow_dispatch:        # manual test build → Artifacts only
+  push:
+    tags:
+      - 'v*'                # version tag → build + public Release
+
+permissions:
+  contents: write           # required to create a Release and attach the installers
+
+jobs:
+  # ── Windows: .msi + .exe ────────────────────────────────────────────────────────
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      # jpackage builds .msi/.exe through WiX Toolset v3, no longer guaranteed to be on
+      # the runner image. Installing it in its own step means the build step gets a
+      # fresh shell with candle.exe / light.exe already on PATH.
+      - name: Install WiX Toolset v3
+        run: choco install wixtoolset --no-progress -y
+
+      - name: Build MSI and EXE
+        run: .\gradlew.bat packageMsi packageExe --no-daemon --stacktrace
+
+      - name: Upload Windows installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installers
+          path: |
+            build/compose/binaries/main/msi/*.msi
+            build/compose/binaries/main/exe/*.exe
+          if-no-files-found: error
+
+  # ── Linux: .deb + .rpm + portable .tar.gz ───────────────────────────────────────
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      # jpackage shells out to dpkg-deb (via fakeroot) for .deb and rpmbuild for .rpm.
+      # dpkg-deb is present on the runner; fakeroot and rpm are not.
+      - name: Install packaging tools
+        run: sudo apt-get update && sudo apt-get install -y fakeroot rpm
+
+      - name: Build DEB, RPM and app-image
+        run: ./gradlew packageDeb packageRpm packageAppImage --no-daemon --stacktrace
+
+      # The app-image is a self-contained directory (bundled runtime + launcher). Tar it
+      # into one file so distros without .deb/.rpm can just extract and run. The dir name
+      # is derived from the glob rather than hardcoded, so a packageName change can't
+      # silently break this.
+      - name: Package portable tarball
+        run: |
+          APP_DIR=$(ls -d build/compose/binaries/main/app/*/ | head -1)
+          tar -C "$(dirname "$APP_DIR")" -czf SentinelCloud-linux-x64.tar.gz "$(basename "$APP_DIR")"
+
+      - name: Upload Linux packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: |
+            build/compose/binaries/main/deb/*.deb
+            build/compose/binaries/main/rpm/*.rpm
+            SentinelCloud-linux-x64.tar.gz
+          if-no-files-found: error
+
+  # ── macOS: .dmg (Apple Silicon) ─────────────────────────────────────────────────
+  # arm64 only, on purpose. It covers every Mac since 2020 — including the M4 Pro —
+  # and GitHub's Intel (macos-13) runners queue unpredictably, which would stall the
+  # release job that waits on this one. Re-add an Intel leg only if an actual Intel-Mac
+  # user needs it; an arm64 .dmg cannot run on Intel, so it isn't a substitute.
+  macos:
+    runs-on: macos-14   # Apple Silicon (arm64)
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: Build DMG
+        run: ./gradlew packageDmg --no-daemon --stacktrace
+
+      # jpackage names it plainly "SentinelCloud-<version>.dmg"; tag the arch into the name
+      # so a future Intel build can't collide with it as a release asset.
+      - name: Tag the DMG as arm64
+        run: |
+          dmg=$(ls build/compose/binaries/main/dmg/*.dmg | head -1)
+          mv "$dmg" "$(dirname "$dmg")/$(basename "$dmg" .dmg)-arm64.dmg"
+
+      - name: Upload macOS DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64
+          path: build/compose/binaries/main/dmg/*.dmg
+          if-no-files-found: error
+
+  # ── Release: gather everything, publish one release (tags only) ─────────────────
+  release:
+    # always() + explicit success checks: a macOS build failure must never block the
+    # Windows/Linux release — the .dmg is simply left off until its build is fixed.
+    # Windows and Linux must both succeed for a release to be published at all.
+    if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && needs.windows.result == 'success' && needs.linux.result == 'success' }}
+    needs: [windows, linux, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist        # dist/windows-installers/*, dist/linux-packages/*, dist/macos-*/*
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shopt -s globstar nullglob
+          assets=()
+          for f in dist/**/*; do [ -f "$f" ] && assets+=("$f"); done
+          echo "Attaching ${#assets[@]} files:"; printf ' - %s\n' "${assets[@]}"
+
+          # Install guidance shown at the top of the release page. The macOS .dmg is
+          # ad-hoc signed but not notarized (no paid Apple Developer cert), so Gatekeeper
+          # blocks it on first launch — the fix is a one-time recipient step, nothing the
+          # build can pre-clear. Passing both --notes and --generate-notes makes the API
+          # PRE-PEND this body to the auto-generated changelog.
+          read -r -d '' NOTES <<'EOF' || true
+          ## Installing
+
+          **macOS (Apple Silicon / arm64)** — this `.dmg` is not notarized, so on first launch macOS Gatekeeper blocks it (the icon bounces once and quits). Clear it once:
+
+          ```bash
+          xattr -dr com.apple.quarantine /Applications/SentinelCloud.app
+          open /Applications/SentinelCloud.app
+          ```
+
+          Or double-click, let it get blocked, then **System Settings → Privacy & Security → Open Anyway**. An arm64 build cannot run on an Intel Mac. Full notes: see the README's "Installing on macOS" section.
+
+          **Windows** — SmartScreen shows *"Windows protected your PC"*; click **More info → Run anyway**.
+
+          **Linux** — install the `.deb`/`.rpm`, or extract the portable `.tar.gz`.
+
+          ---
+          EOF
+
+          # --repo is required: this job does not check out the repo (it only needs the
+          # downloaded artifacts), so gh has no local .git to infer the repository from.
+          #
+          # Publishing is IDEMPOTENT: if the release already exists (a re-run of the
+          # tag's workflow after a partial failure — exactly what happened at v1.5.0,
+          # where the corrected build could not publish because the first run had
+          # already created the release), replace its assets instead of dying.
+          if ! gh release create "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Sentinel Cloud $GITHUB_REF_NAME" \
+            --notes "$NOTES" \
+            --generate-notes \
+            "${assets[@]}"; then
+            echo "Release $GITHUB_REF_NAME already exists — replacing its assets."
+            gh release upload "$GITHUB_REF_NAME" \
+              --repo "$GITHUB_REPOSITORY" \
+              --clobber \
+              "${assets[@]}"
+          fi

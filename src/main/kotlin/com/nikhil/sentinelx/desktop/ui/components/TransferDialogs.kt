@@ -1,0 +1,562 @@
+package com.nikhil.sentinelx.desktop.ui.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.nikhil.sentinelx.desktop.core.format.*
+import com.nikhil.sentinelx.desktop.ui.AppState
+import com.nikhil.sentinelx.desktop.ui.Section
+import com.nikhil.sentinelx.desktop.ui.theme.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.awt.FileDialog
+import java.awt.Frame
+import java.io.File
+
+/**
+ * Moving records in and out of the vault, whole or a section at a time.
+ *
+ * Both dialogs take a [scope]: null for the sidebar's whole-vault commands, or a
+ * [Section] when a pane opens them, in which case they only ever touch that pane's
+ * records. Scoping the *import* matters as much as scoping the export — opening a full
+ * backup from the Logins pane should bring in logins and leave the ledger alone, which
+ * is what somebody clicking "Import" inside a pane plainly means.
+ */
+
+// ── Import ────────────────────────────────────────────────────────────────────
+
+/**
+ * Three steps: choose the file, decide how it lands, commit.
+ *
+ * The middle step is the one that matters. Import used to replace the vault wholesale
+ * with no alternative, so carrying an archive between two machines that were both in
+ * use meant destroying whichever side you imported into. The counts shown there are
+ * computed by [VaultMerge.preview] and are independent of the policy, so they can be
+ * read before the choice rather than after it.
+ */
+@Composable
+fun VaultImportDialog(state: AppState, scope: Section? = null, onClose: () -> Unit) {
+    var path by remember { mutableStateOf<File?>(null) }
+    var password by remember { mutableStateOf("") }
+    var payload by remember { mutableStateOf<SxvArchive.Payload?>(null) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var mode by remember { mutableStateOf(VaultMerge.Mode.MERGE) }
+    var policy by remember { mutableStateOf(VaultMerge.DuplicatePolicy.SKIP) }
+    val coroutines = rememberCoroutineScope()
+
+    // A pane's import only ever considers that pane's records, whatever else the file
+    // happens to hold.
+    val scoped = remember(payload, scope) {
+        val found = payload ?: return@remember null
+        if (scope?.wire == null) found
+        else found.copy(backup = found.backup.scopedTo(listOf(scope.wire)))
+    }
+    val plan = remember(scoped) { scoped?.let { state.planImport(it) } }
+    val carried = scoped?.backup?.carriedSections().orEmpty()
+    val nothingToDo = scoped != null && carried.sumOf { scoped.backup.countIn(it) } == 0
+
+    val shape = RoundedCornerShape(20.dp)
+    AlertDialog(
+        onDismissRequest = onClose,
+        modifier = Modifier.courtGlass(shape),
+        containerColor = Color.Transparent,
+        tonalElevation = 0.dp,
+        shape = shape,
+        title = {
+            CourtDialogTitle(
+                when {
+                    payload == null && scope != null -> "IMPORT ${scope.label.uppercase()}"
+                    payload == null -> "IMPORT MIGRATION SEAL"
+                    else -> "HOW SHOULD THIS LAND?"
+                }
+            )
+        },
+        text = {
+            Column(Modifier.width(470.dp).heightIn(max = 560.dp).verticalScroll(rememberScrollState())) {
+                val found = scoped
+                if (found == null) {
+                    Text(
+                        path?.name ?: "No file chosen",
+                        color = if (path == null) TextMuted else TextParchment, fontSize = 14.sp
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    CourtGhostButton("Choose .sxv file…") { path = chooseSxvFile() }
+                    if (scope != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "Only ${scope.label.lowercase()} will be read from it. Everything else " +
+                                "in the file is ignored.",
+                            color = TextSubtle, fontSize = 13.sp, lineHeight = 18.sp
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        singleLine = true,
+                        label = { Text("Archive password", fontSize = 13.sp) },
+                        visualTransformation = PasswordVisualTransformation(),
+                        textStyle = CourtFieldText,
+                        colors = transferFieldColors(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else if (nothingToDo) {
+                    Text(
+                        "This archive holds no ${scope?.label?.lowercase() ?: "records"}.",
+                        color = AmberWarn, fontSize = 14.sp, fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "It carries: " + found.backup.carriedSections()
+                            .filter { found.backup.countIn(it) > 0 }
+                            .joinToString { "${VaultSection.label(it)} (${found.backup.countIn(it)})" }
+                            .ifEmpty { "nothing" },
+                        color = TextSubtle, fontSize = 13.sp, lineHeight = 18.sp
+                    )
+                } else {
+                    ArchiveContents(found, carried)
+                    Spacer(Modifier.height(16.dp))
+
+                    // Sentinel Cloud imports only ever merge. A Replace here would sync out as
+                    // a deletion of everything else on every computer in the account.
+                    Text(
+                        "Added to your account: what is here stays, what is new is added, and " +
+                            "it reaches your other computers on the next sync.",
+                        color = TextSubtle, fontSize = 13.sp, lineHeight = 18.sp
+                    )
+
+                    if (mode == VaultMerge.Mode.MERGE) {
+                        Spacer(Modifier.height(14.dp))
+                        FieldLabel("IF A RECORD ALREADY EXISTS")
+                        ChoiceRow(
+                            selected = policy == VaultMerge.DuplicatePolicy.SKIP,
+                            title = "Do not copy",
+                            detail = "Keep the copy already in this vault.",
+                            onClick = { policy = VaultMerge.DuplicatePolicy.SKIP }
+                        )
+                        ChoiceRow(
+                            selected = policy == VaultMerge.DuplicatePolicy.OVERWRITE,
+                            title = "Replace it",
+                            detail = "Take the archive's copy instead.",
+                            onClick = { policy = VaultMerge.DuplicatePolicy.OVERWRITE }
+                        )
+                        ChoiceRow(
+                            selected = policy == VaultMerge.DuplicatePolicy.KEEP_BOTH,
+                            title = "Keep both",
+                            detail = "The incoming copy is marked ${VaultMerge.IMPORT_MARK}.",
+                            onClick = { policy = VaultMerge.DuplicatePolicy.KEEP_BOTH }
+                        )
+                    }
+
+                    if (plan != null) {
+                        Spacer(Modifier.height(16.dp))
+                        FieldLabel("WHAT WILL HAPPEN")
+                        if (mode == VaultMerge.Mode.REPLACE) {
+                            Text(
+                                "Every record listed above is discarded and rewritten from the " +
+                                    "archive. Version History can undo it.",
+                                color = AmberWarn, fontSize = 13.sp, lineHeight = 18.sp
+                            )
+                        } else {
+                            OutcomeTable(plan, policy)
+                        }
+                    }
+
+                    val missing = found.missingImages()
+                    if (missing.isNotEmpty()) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            "⚠ ${missing.size} referenced image(s) are missing from this archive.",
+                            color = AmberWarn, fontSize = 13.sp
+                        )
+                    }
+                }
+
+                message?.let {
+                    Spacer(Modifier.height(10.dp))
+                    Text(it, color = ExpenseRed, fontSize = 13.sp)
+                }
+            }
+        },
+        confirmButton = {
+            val found = scoped
+            CourtPrimaryButton(
+                label = when {
+                    found == null -> "READ ARCHIVE"
+                    nothingToDo -> "NOTHING TO IMPORT"
+                    mode == VaultMerge.Mode.REPLACE -> "REPLACE"
+                    else -> "MERGE"
+                },
+                // Gold commits; red is kept for the one choice that discards records.
+                tone = if (found != null && !nothingToDo && mode == VaultMerge.Mode.REPLACE) ExpenseRed else null,
+                enabled = if (found == null) path != null && password.isNotEmpty() else !nothingToDo,
+                onClick = {
+                    if (found == null) {
+                        coroutines.launch {
+                            message = null
+                            withContext(Dispatchers.Default) {
+                                runCatching { state.previewArchive(path!!, password.toCharArray()) }
+                            }
+                                .onSuccess { payload = it }
+                                .onFailure { message = it.message ?: "Could not read archive." }
+                        }
+                    } else {
+                        coroutines.launch {
+                            withContext(Dispatchers.Default) { state.adoptArchive(found, mode, policy) }
+                            password = ""
+                            onClose()
+                        }
+                    }
+                }
+            )
+        },
+        dismissButton = {
+            CourtTextAction("CANCEL", TextSubtle, onClick = { password = ""; onClose() })
+        }
+    )
+}
+
+@Composable
+private fun ArchiveContents(payload: SxvArchive.Payload, carried: List<String>) {
+    FieldLabel("WHAT IS IN THE ARCHIVE")
+    carried.forEach { section ->
+        CountRow(VaultSection.label(section), payload.backup.countIn(section))
+    }
+    CountRow("Images", payload.images.size, muted = true)
+}
+
+/** Per-section outcome, so nobody has to guess what "merge" means for their data. */
+@Composable
+private fun OutcomeTable(plan: VaultMerge.Plan, policy: VaultMerge.DuplicatePolicy) {
+    val touched = plan.sections.filter { it.incoming > 0 }
+    if (touched.isEmpty()) {
+        Text("Nothing to add.", color = TextSubtle, fontSize = 13.sp)
+        return
+    }
+    touched.forEach { stats ->
+        Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                VaultSection.label(stats.section),
+                color = TextParchment, fontSize = 13.sp, modifier = Modifier.width(130.dp)
+            )
+            Tally(stats.fresh, "new", IncomeGreen)
+            Tally(stats.identical, "already here", TextMuted)
+            Tally(stats.conflicting, conflictVerb(policy), AmberWarn)
+        }
+    }
+    if (plan.conflicting > 0) {
+        Spacer(Modifier.height(8.dp))
+        Text(
+            when (policy) {
+                VaultMerge.DuplicatePolicy.SKIP ->
+                    "${plan.conflicting} record(s) exist here with different contents and will be left as they are."
+                VaultMerge.DuplicatePolicy.OVERWRITE ->
+                    "${plan.conflicting} record(s) here will be overwritten by the archive's version."
+                VaultMerge.DuplicatePolicy.KEEP_BOTH ->
+                    "${plan.conflicting} record(s) will be added alongside the ones already here."
+            },
+            color = TextSubtle, fontSize = 12.sp, lineHeight = 17.sp
+        )
+    }
+}
+
+private fun conflictVerb(policy: VaultMerge.DuplicatePolicy): String = when (policy) {
+    VaultMerge.DuplicatePolicy.SKIP -> "skipped"
+    VaultMerge.DuplicatePolicy.OVERWRITE -> "overwritten"
+    VaultMerge.DuplicatePolicy.KEEP_BOTH -> "kept as copies"
+}
+
+@Composable
+private fun RowScope.Tally(count: Int, label: String, tint: Color) {
+    if (count == 0) {
+        Spacer(Modifier.weight(1f))
+        return
+    }
+    Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+        Text("$count", color = tint, fontSize = 13.sp, fontFamily = CinzelFamily, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.width(5.dp))
+        Text(label, color = TextSubtle, fontSize = 12.sp)
+    }
+}
+
+// ── Export ────────────────────────────────────────────────────────────────────
+
+/**
+ * Writes a Migration Seal the phone can restore, closing the round trip.
+ *
+ * Always v2 (SXV2, 600,000 iterations), matching what the phone writes. Requires the
+ * password twice — a mistyped export password produces an archive nobody can ever open,
+ * and there is no way to detect that until you need it.
+ */
+@Composable
+fun VaultExportDialog(state: AppState, scope: Section? = null, onClose: () -> Unit) = VaultExportDialog(
+    state = state,
+    sections = scope?.wire?.let { listOf(it) } ?: VaultSection.ALL,
+    title = if (scope != null) "EXPORT ${scope.label.uppercase()}" else "EXPORT MIGRATION SEAL",
+    intro = if (scope == null)
+        "This archive can be restored on the Android app. Store the password " +
+            "somewhere safe — it cannot be recovered."
+    else
+        "Only ${scope.label.lowercase()} go into this file, along with any " +
+            "images they reference. The password cannot be recovered.",
+    doneHint = if (scope == null)
+        "On the phone: Vault → Migration Restore, and enter this password."
+    else
+        "On the phone: open ${scope.label}, then Import, and enter this " +
+            "password. Choose Merge there unless you mean to discard what " +
+            "the phone already holds.",
+    fileStem = scope?.wire?.lowercase()?.replaceFirstChar { it.uppercase() } ?: "Migration",
+    onClose = onClose
+)
+
+/**
+ * The same dialog over an explicit section list — the cash & bank hand-off on the
+ * Overview uses it, since that export spans two sections and no single [Section].
+ * [fileStem] names the file after what it holds (see [defaultArchiveName]).
+ */
+@Composable
+fun VaultExportDialog(
+    state: AppState,
+    sections: List<String>,
+    title: String,
+    intro: String,
+    doneHint: String,
+    fileStem: String,
+    onClose: () -> Unit
+) {
+    var password by remember { mutableStateOf("") }
+    var confirm by remember { mutableStateOf("") }
+    var message by remember { mutableStateOf<String?>(null) }
+    var done by remember { mutableStateOf<String?>(null) }
+    val coroutines = rememberCoroutineScope()
+
+    val tooShort = password.isNotEmpty() && password.length < 8
+    val mismatch = confirm.isNotEmpty() && password != confirm
+    val ready = password.length >= 8 && password == confirm
+
+    val shape = RoundedCornerShape(20.dp)
+    AlertDialog(
+        onDismissRequest = onClose,
+        modifier = Modifier.courtGlass(shape),
+        containerColor = Color.Transparent,
+        tonalElevation = 0.dp,
+        shape = shape,
+        title = { CourtDialogTitle(if (done != null) "SEAL CREATED" else title) },
+        text = {
+            Column(Modifier.width(430.dp)) {
+                if (done != null) {
+                    FieldLabel("SAVED TO")
+                    Text(done!!, color = GoldIce, fontSize = 14.sp)
+                    Spacer(Modifier.height(14.dp))
+                    Text(doneHint, color = TextSubtle, fontSize = 13.sp, lineHeight = 19.sp)
+                } else {
+                    Text(intro, color = TextSubtle, fontSize = 13.sp, lineHeight = 19.sp)
+                    Spacer(Modifier.height(14.dp))
+                    sections.forEach { CountRow(VaultSection.label(it), state.backup.countIn(it)) }
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = password, onValueChange = { password = it }, singleLine = true,
+                        label = { Text("Archive password", fontSize = 13.sp) },
+                        visualTransformation = PasswordVisualTransformation(),
+                        textStyle = CourtFieldText,
+                        colors = transferFieldColors(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = confirm, onValueChange = { confirm = it }, singleLine = true,
+                        label = { Text("Confirm password", fontSize = 13.sp) },
+                        visualTransformation = PasswordVisualTransformation(),
+                        textStyle = CourtFieldText,
+                        colors = transferFieldColors(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    val warn = when {
+                        message != null -> message
+                        mismatch -> "Passwords do not match."
+                        tooShort -> "At least 8 characters."
+                        else -> null
+                    }
+                    warn?.let {
+                        Spacer(Modifier.height(8.dp))
+                        Text(it, color = if (tooShort) AmberWarn else ExpenseRed, fontSize = 13.sp)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (done != null) {
+                CourtPrimaryButton("DONE", onClick = onClose)
+            } else {
+                CourtPrimaryButton("CHOOSE LOCATION…", enabled = ready, onClick = {
+                    val target = chooseSaveLocation(defaultArchiveName(fileStem)) ?: return@CourtPrimaryButton
+                    coroutines.launch {
+                        message = null
+                        val ok = withContext(Dispatchers.Default) {
+                            state.exportArchive(target, password.toCharArray(), sections)
+                        }
+                        password = ""; confirm = ""
+                        if (ok) done = target.absolutePath else message = state.error ?: "Export failed."
+                    }
+                })
+            }
+        },
+        dismissButton = {
+            if (done == null) CourtTextAction("CANCEL", TextSubtle, onClick = { password = ""; onClose() })
+        }
+    )
+}
+
+/**
+ * A scoped archive is named for what it holds.
+ *
+ * A pre-v8 build ignores the `sections` tag and would treat a logins-only file as a
+ * whole-vault backup, so the filename is the last line of defence against restoring one
+ * on an old install and wiping everything else.
+ */
+private fun defaultArchiveName(fileStem: String): String =
+    "Sentinel_${fileStem}_${System.currentTimeMillis()}.sxv"
+
+// ── Pane entry point ──────────────────────────────────────────────────────────
+
+/**
+ * The import/export pair for one pane, as a header action.
+ *
+ * Every pane gets the same control in the same place, so "where do I get my cards out
+ * of this thing" has one answer rather than six.
+ */
+@Composable
+fun TransferActions(state: AppState, scope: Section) {
+    var importing by remember { mutableStateOf(false) }
+    var exporting by remember { mutableStateOf(false) }
+
+    CourtTextAction("IMPORT", TextSubtle, onClick = { importing = true })
+    CourtTextAction("EXPORT", TextSubtle, onClick = { exporting = true })
+
+    if (importing) VaultImportDialog(state, scope) { importing = false }
+    if (exporting) VaultExportDialog(state, scope) { exporting = false }
+}
+
+// ── Shared bits ───────────────────────────────────────────────────────────────
+
+@Composable
+private fun FieldLabel(text: String) {
+    Text(
+        text, color = GoldTarnished, fontSize = 10.sp, fontFamily = CinzelFamily,
+        letterSpacing = 2.sp, fontWeight = FontWeight.SemiBold
+    )
+    Spacer(Modifier.height(6.dp))
+}
+
+@Composable
+private fun CountRow(label: String, count: Int, muted: Boolean = false) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = if (muted) TextMuted else TextSubtle, fontSize = 14.sp)
+        Spacer(Modifier.weight(1f))
+        Text(
+            "$count",
+            color = if (count == 0) TextMuted else GoldIce,
+            fontSize = 13.sp, fontFamily = CinzelFamily, fontWeight = FontWeight.SemiBold
+        )
+    }
+}
+
+@Composable
+private fun ChoiceRow(
+    selected: Boolean,
+    title: String,
+    detail: String,
+    accent: Color = GoldTarnished,
+    onClick: () -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 3.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) accent.copy(0.09f) else Color.Transparent)
+            .border(
+                1.dp,
+                if (selected) accent.copy(0.45f) else GoldTarnished.copy(0.12f),
+                RoundedCornerShape(10.dp)
+            )
+            .clickable { onClick() }
+            .padding(horizontal = 11.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier.size(13.dp).clip(CircleShape)
+                .border(1.dp, if (selected) accent else TextMuted, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            if (selected) Box(Modifier.size(7.dp).clip(CircleShape).background(accent))
+        }
+        Spacer(Modifier.width(10.dp))
+        Column {
+            Text(
+                title,
+                color = if (selected) GoldIce else TextParchment,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Text(detail, color = TextSubtle, fontSize = 13.sp, lineHeight = 17.sp)
+        }
+    }
+}
+
+@Composable
+private fun transferFieldColors() = courtFieldColors()
+
+/** A secondary, outlined gold action — picking a file, not committing anything. */
+@Composable
+private fun CourtGhostButton(label: String, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(10.dp)
+    Text(
+        label,
+        color = GoldBright,
+        fontSize = 14.sp,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier
+            .clip(shape)
+            .background(GoldDim.copy(0.25f))
+            .border(1.dp, GoldTarnished.copy(0.35f), shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+    )
+}
+
+/**
+ * AWT's native file dialog rather than Swing's JFileChooser — it uses the real
+ * Windows/GTK picker, which looks like the rest of the OS instead of like Java.
+ */
+fun chooseSxvFile(): File? {
+    val dialog = FileDialog(null as Frame?, "Select Migration Seal", FileDialog.LOAD)
+    dialog.setFilenameFilter { _, name -> name.endsWith(".sxv") }
+    dialog.isVisible = true
+    val dir = dialog.directory ?: return null
+    val file = dialog.file ?: return null
+    return File(dir, file)
+}
+
+fun chooseSaveLocation(defaultName: String): File? {
+    val dialog = FileDialog(null as Frame?, "Save Migration Seal", FileDialog.SAVE)
+    dialog.file = defaultName
+    dialog.isVisible = true
+    val dir = dialog.directory ?: return null
+    val file = dialog.file ?: return null
+    return File(dir, if (file.endsWith(".sxv")) file else "$file.sxv")
+}

@@ -1,0 +1,18 @@
+# SentinelX Cloud (zero-knowledge vault sync for the SentinelX desktop app).
+# Loopback 4700 only; the Cloudflare tunnel maps sentinelx.indraprasthaserver.in/api/* here.
+# ./data holds cloud.db (SQLite, sealed records only) + blobs/ (sealed pictures) + snapshot/.
+services:
+  sentinel-cloud:
+    build: .
+    image: sentinel-cloud:local
+    container_name: sentinel-cloud
+    restart: unless-stopped
+    user: "1000:1000"
+    volumes:
+      - ./data:/data
+    ports:
+      - "127.0.0.1:4700:4700"
+    mem_limit: 256m
+    logging:
+      driver: json-file
+      options: { max-size: "5m", max-file: "3" }
