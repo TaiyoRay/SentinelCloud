@@ -36,6 +36,8 @@ import java.security.SecureRandom
  * over* device does not show the folder's contents: not in the list, not in search,
  * not in the desktop command palette.
  *
+ * A lock covers the folders inside it too. That is [FolderTree.gate]'s job.
+ *
  * Two grades, one concept:
  * - `isLocked = true`, no passcode → sealed by the device's own owner check: a
  *   biometric prompt on the phone; a plain reveal-curtain on the desktop (which has no
@@ -83,9 +85,10 @@ fun FolderEntity.hasPasscode(): Boolean = !passcodeHash.isNullOrBlank() && !pass
 /**
  * Folder names compare case-insensitively everywhere — "Work" and "work" are one
  * folder — matching `VaultMerge.norm()`. The stored spelling is whatever the folder
- * record (or first note) used; save paths snap notes onto that spelling.
+ * record (or first note) used; save paths snap notes onto that spelling. The name is a
+ * path ("Work › Clients"), so this is a path's key too — see [FolderTree].
  */
-fun folderKey(name: String?): String? = name?.trim()?.takeIf { it.isNotEmpty() }?.lowercase()
+fun folderKey(name: String?): String? = FolderTree.canonical(name)?.lowercase()
 
 // ── Passcode gate ────────────────────────────────────────────────────────────
 // Deliberately a single salted SHA-256, not a KDF: this hash gates the UI of an

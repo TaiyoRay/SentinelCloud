@@ -698,9 +698,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteChronicle(c: ChronicleEntity)     { viewModelScope.launch { chronicleDao.deleteChronicle(c) } }
 
     /**
-     * Saves the note the Forge built, new or edited. The Forge blocks duplicate
-     * titles before calling this — the title unique index plus REPLACE means a
-     * colliding save would silently destroy the other note, not fail.
+     * Saves the note the Forge built, new or edited. The Forge blocks a title that is
+     * already used in the same folder — see [FolderTree.noteKey].
      *
      * The folder name is *snapped* onto an existing folder's exact spelling when it
      * matches one case-insensitively, so hand-typing "work" cannot fork a second
@@ -708,14 +707,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun saveProphecy(prophecy: ProphecyEntity) {
         viewModelScope.launch(Dispatchers.IO) {
-            val typed = prophecy.folderName()
-            val snapped = typed?.let { name ->
-                val key = folderKey(name)
-                folderDao.getAllFoldersSync().firstOrNull { folderKey(it.name) == key }?.name
-                    ?: prophecyDao.getAllPropheciesSync()
-                        .firstOrNull { folderKey(it.folder) == key }?.folderName()
-                    ?: name
-            }
+            val snapped = FolderTree.snap(
+                prophecy.folder, folderDao.getAllFoldersSync(), prophecyDao.getAllPropheciesSync()
+            )
             prophecyDao.insertProphecy(
                 prophecy.copy(
                     title = prophecy.title.trim(),
@@ -737,32 +731,35 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Renames the record and every member note in one transaction — the join is the
-     * name, so a half-applied rename would silently unfile (and unlock) the notes.
+     * Renames a folder to the full path [newName] — which is also how it moves into
+     * another folder. Everything inside goes with it. An id of 0 is a folder that existed
+     * only through its notes; renaming it creates the record.
      */
-    fun renameFolder(folder: FolderEntity, newName: String) {
-        val trimmed = newName.trim()
-        if (trimmed.isEmpty()) return
-        viewModelScope.launch {
-            db.withTransaction {
-                // id == 0 is an implicit folder — one that existed only as strings on
-                // its notes. Renaming it materialises the record.
-                if (folder.id == 0) folderDao.insertFolder(folder.copy(name = trimmed))
-                else folderDao.updateFolder(folder.copy(name = trimmed))
-                prophecyDao.renameFolderRefs(folder.name, trimmed)
-            }
-            // The unlock travels with the rename, or the folder you are inside
-            // re-seals under your feet.
-            if (folderKey(folder.name) in unlockedFolders) markFolderUnlocked(trimmed)
-        }
-    }
+    fun renameFolder(folder: FolderEntity, newName: String) =
+        moveFolders { records, notes -> FolderTree.rename(folder, newName, records, notes) }
 
-    /** Deletes the folder record; its notes go loose, they are not deleted. */
-    fun deleteFolder(folder: FolderEntity) {
+    /** Removes the folder only: its notes and sub-folders move up one level. */
+    fun deleteFolder(folder: FolderEntity) =
+        moveFolders { records, notes -> FolderTree.dissolve(folder, records, notes) }
+
+    /**
+     * Records and notes in one transaction — the join is the name, so a half-applied
+     * change would silently unfile (and unlock) the notes.
+     */
+    private fun moveFolders(plan: (List<FolderEntity>, List<ProphecyEntity>) -> FolderTree.Change) {
         viewModelScope.launch {
+            // The unlock travels too, and goes first: once the new names are on screen
+            // without it, the folder you are inside re-seals under your feet.
+            unlockedFolders = withContext(Dispatchers.IO) {
+                plan(folderDao.getAllFoldersSync(), prophecyDao.getAllPropheciesSync())
+            }.carry(unlockedFolders)
             db.withTransaction {
-                prophecyDao.clearFolderRefs(folder.name)
-                folderDao.deleteFolder(folder)
+                val change = plan(folderDao.getAllFoldersSync(), prophecyDao.getAllPropheciesSync())
+                // Out first, then in: names are unique, and one folder's new name can be
+                // another's old one.
+                (change.dropped + change.records).forEach { folderDao.deleteFolder(it) }
+                change.records.forEach { folderDao.insertFolder(it) }
+                prophecyDao.updateProphecies(change.notes)
             }
         }
     }
@@ -794,17 +791,20 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // ── BULK NOTE ACTIONS ────────────────────────────────────────────────────
-    // Single UPDATE/DELETE statements, so a selection of forty notes moves or goes
+    // One statement or one transaction each, so a selection of forty notes moves or goes
     // to the Crypt atomically instead of one at a time.
 
+    /** Null unfiles. A title already used in the target folder is numbered there. */
     fun bulkMoveToFolder(ids: Collection<Int>, folderName: String?) {
         if (ids.isEmpty()) return
-        viewModelScope.launch(Dispatchers.IO) {
-            val target = folderName?.trim()?.takeIf { it.isNotEmpty() }?.let { name ->
-                val key = folderKey(name)
-                folderDao.getAllFoldersSync().firstOrNull { folderKey(it.name) == key }?.name ?: name
+        viewModelScope.launch {
+            db.withTransaction {
+                prophecyDao.updateProphecies(
+                    FolderTree.moveNotes(
+                        ids, folderName, folderDao.getAllFoldersSync(), prophecyDao.getAllPropheciesSync()
+                    )
+                )
             }
-            prophecyDao.moveToFolder(ids.toList(), target)
         }
     }
 

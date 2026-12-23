@@ -40,8 +40,6 @@ class CloudAccountStore(context: Context) {
         val wrappedVK: String,
     )
 
-    class StoredSync(val cursor: Long, val linked: Boolean, val known: Map<String, List<Any?>>)
-
     private val dir = File(context.filesDir, "cloud").apply { mkdirs() }
     private val accountFile = AtomicFile(File(dir, "account.bin"))
     private val syncFile = AtomicFile(File(dir, "sync.bin"))
@@ -53,15 +51,9 @@ class CloudAccountStore(context: Context) {
 
     fun writeAccount(a: Account) = write(accountFile, gson.toJson(a))
 
-    fun readSync(): SyncState? = read(syncFile)?.let { json ->
-        runCatching {
-            val s = gson.fromJson(json, StoredSync::class.java)
-            SyncState(s.cursor, s.linked, s.known.mapValues { (_, v) -> Known((v[0] as Number).toLong(), v.getOrNull(1) as String?) })
-        }.getOrNull()
-    }
+    fun readSync(): SyncState? = read(syncFile)?.let(SyncFile::read)
 
-    fun writeSync(state: SyncState) = write(syncFile,
-        gson.toJson(StoredSync(state.cursor, state.linked, state.known.mapValues { listOf(it.value.seq, it.value.hash) })))
+    fun writeSync(state: SyncState) = write(syncFile, SyncFile.write(state))
 
     fun clear() {
         accountFile.delete()

@@ -39,10 +39,13 @@ private class Computer(var vault: MasterBackup, val server: MemServer, key: Byte
 private class Phone(var vault: MasterBackup, val server: MemServer, key: ByteArray) {
     var state = SyncState()
     val sync = CloudSync(VaultCipher(key))
-    fun round() {
+    /** [answered] = false: the app is killed after the upload, before the answer is saved. */
+    fun round(answered: Boolean = true) {
         val plan = PhoneVault.reconcileForRoom(sync, vault, state, sync.pull(server, state.cursor))
         vault = plan.backup
-        state = sync.settle(plan.state, plan.pending, sync.push(server, plan.pending)).state
+        val results = sync.push(server, plan.pending)
+        state = if (answered) sync.settle(plan.state, plan.pending, results).state
+                else SyncFile.read(SyncFile.write(plan.state))!!
     }
 }
 
@@ -58,10 +61,27 @@ class PhoneVaultTest {
         unique(b.logins) { it.siteName to it.username }
         unique(b.artifacts) { it.label1 to it.label2 }
         unique(b.chronicles) { it.title }
-        unique(b.prophecies) { it.title }
         unique(b.accounts) { it.name }
         unique(b.noteFolders) { it.name }
         unique(b.ledger) { listOf(it.accountId, it.title, it.amount, it.timestamp) }
+    }
+
+    @Test
+    fun `records deleted on a computer do not come back from a phone cut off mid-upload`() {
+        val server = MemServer()
+        val pc = Computer(MasterBackup(logins = listOf(login("Gmail", pw = "pc", id = 1))), server, key)
+        // "Gmail" clashes with the computer's, so what the phone sends is the renamed one.
+        val phone = Phone(MasterBackup(), server, key)
+        phone.round()
+        phone.vault = phone.vault.copy(logins = listOf(login("Gmail", pw = "phone", id = 1), login("Old", id = 2)))
+        pc.round()
+        phone.round(answered = false)
+        pc.round()
+        assertEquals(3, pc.vault.logins.size)
+        pc.vault = pc.vault.copy(logins = pc.vault.logins.filter { it.password == "pc" })
+        pc.round(); phone.round(); pc.round()
+        assertEquals(listOf("pc"), phone.vault.logins.map { it.password })
+        assertEquals(listOf("pc"), pc.vault.logins.map { it.password })
     }
 
     @Test
@@ -82,14 +102,24 @@ class PhoneVaultTest {
 
     @Test
     fun `a rename never lands on another record's name`() {
-        val b = MasterBackup(prophecies = listOf(
-            ProphecyEntity(id = 1, title = "Plan", content = "a", uid = "a"),
-            ProphecyEntity(id = 2, title = "Plan", content = "b", uid = "b"),
-            ProphecyEntity(id = 3, title = "Plan (2)", content = "c", uid = "c"),
+        val b = MasterBackup(accounts = listOf(
+            AccountEntity(id = 1, name = "Cash", colorHex = "#fff", sigilType = "RUNE", uid = "a"),
+            AccountEntity(id = 2, name = "Cash", colorHex = "#fff", sigilType = "RUNE", uid = "b"),
+            AccountEntity(id = 3, name = "Cash (2)", colorHex = "#fff", sigilType = "RUNE", uid = "c"),
         ))
         val fixed = PhoneVault.resolveClashes(b)
         assertRoomSafe(fixed)
-        assertEquals("Plan (3)", fixed.prophecies.first { it.uid == "b" }.title)
+        assertEquals("Cash (3)", fixed.accounts.first { it.uid == "b" }.name)
+    }
+
+    @Test
+    fun `notes with one title are left alone - the table has no unique index to trip`() {
+        val b = MasterBackup(prophecies = listOf(
+            ProphecyEntity(id = 1, title = "Bills", content = "a", folder = "Work", uid = "a"),
+            ProphecyEntity(id = 2, title = "Bills", content = "b", folder = "Work › Clients", uid = "b"),
+            ProphecyEntity(id = 3, title = "Bills", content = "c", uid = "c"),
+        ))
+        assertSame(b, PhoneVault.resolveClashes(b))
     }
 
     @Test

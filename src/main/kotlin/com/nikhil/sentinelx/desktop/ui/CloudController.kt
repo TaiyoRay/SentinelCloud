@@ -11,7 +11,7 @@ import com.nikhil.sentinelx.desktop.core.cloud.CloudItems
 import com.nikhil.sentinelx.desktop.core.cloud.CloudKeys
 import com.nikhil.sentinelx.desktop.core.cloud.CloudNotFoundException
 import com.nikhil.sentinelx.desktop.core.cloud.CloudSync
-import com.nikhil.sentinelx.desktop.core.cloud.Known
+import com.nikhil.sentinelx.desktop.core.cloud.SyncFile
 import com.nikhil.sentinelx.desktop.core.cloud.SyncState
 import com.nikhil.sentinelx.desktop.core.cloud.VaultCipher
 import com.nikhil.sentinelx.desktop.core.format.MasterBackup
@@ -73,7 +73,6 @@ class CloudController(private val host: CloudHost) {
     // ── private state (UI thread) ─────────────────────────────────────────────
 
     private class Stored(val server: String, val username: String, val isAdmin: Boolean, val token: String, val vaultKey: String)
-    private class StoredSync(val cursor: Long, val linked: Boolean, val known: Map<String, List<Any?>>)
 
     private val gson = Gson()
     private var stored: Stored? = null
@@ -97,7 +96,7 @@ class CloudController(private val host: CloudHost) {
             val signedIn = ui {
                 if (gen != generation || !host.isUnlocked) return@ui false
                 stored = runCatching { host.readSidecar(SIDE_ACCOUNT)?.let { gson.fromJson(String(it), Stored::class.java) } }.getOrNull()
-                syncState = runCatching { host.readSidecar(SIDE_SYNC)?.let { decodeSync(String(it)) } }.getOrNull() ?: SyncState()
+                syncState = runCatching { host.readSidecar(SIDE_SYNC)?.let { SyncFile.read(String(it)) } }.getOrNull() ?: SyncState()
                 account = stored?.let { Account(it.server, it.username, it.isAdmin) }
                 stored != null
             }
@@ -151,7 +150,7 @@ class CloudController(private val host: CloudHost) {
             stored = Stored(server.trim().trimEnd('/'), username, isAdmin, token, b64(vaultKey))
             // A copy that was reopened (not freshly made) keeps its sync position, so its
             // unsynced edits still go up as edits rather than being re-merged.
-            syncState = (if (keepSync) runCatching { host.readSidecar(SIDE_SYNC)?.let { decodeSync(String(it)) } }.getOrNull() else null)
+            syncState = (if (keepSync) runCatching { host.readSidecar(SIDE_SYNC)?.let { SyncFile.read(String(it)) } }.getOrNull() else null)
                 ?: SyncState()
             confirmedImages.clear(); absentImages.clear()
             saveAccount(); saveSync()
@@ -354,14 +353,7 @@ class CloudController(private val host: CloudHost) {
     }
 
     private fun saveSync() {
-        val out = StoredSync(syncState.cursor, syncState.linked, syncState.known.mapValues { listOf(it.value.seq, it.value.hash) })
-        runCatching { host.writeSidecar(SIDE_SYNC, gson.toJson(out).toByteArray()) }
-    }
-
-    private fun decodeSync(json: String): SyncState? {
-        val s = gson.fromJson(json, StoredSync::class.java) ?: return null
-        val known = s.known.mapValues { (_, v) -> Known((v[0] as Number).toLong(), v.getOrNull(1) as String?) }
-        return SyncState(s.cursor, s.linked, known)
+        runCatching { host.writeSidecar(SIDE_SYNC, SyncFile.write(syncState).toByteArray()) }
     }
 
     private fun <T> ui(block: () -> T): T {

@@ -82,7 +82,7 @@ private class DeferredEncryptedOpenHelper(
         BankTxnEntity::class,
         BillEntity::class
     ],
-    version = 13,
+    version = 14,
     // Schemas land in app/schemas/ (see kapt args in build.gradle.kts) and must be
     // committed — they are the baseline every future migration is validated against.
     exportSchema = true
@@ -155,6 +155,7 @@ abstract class SentinelDatabase : RoomDatabase() {
                         MIGRATION_10_11,
                         MIGRATION_11_12,
                         MIGRATION_12_13,
+                        MIGRATION_13_14,
                         // Direct jump migrations — Room uses these if a user skipped versions.
                         // Deliberately still targeting 6, not 7 or 8: Room chains X→6 then
                         // 6→7→8, and re-pointing four working migrations at a new version
@@ -408,6 +409,16 @@ abstract class SentinelDatabase : RoomDatabase() {
         val MIGRATION_12_13 = object : Migration(12, 13) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 safeAlter(db, "ALTER TABLE `bills` ADD COLUMN `details` TEXT")
+            }
+        }
+
+        // ── v13 → v14 ────────────────────────────────────────────────────────
+        // A note's title only has to be its own within its folder, so the unique index on
+        // the title goes. Nothing replaces it: with REPLACE inserts, a unique index here
+        // does not refuse a duplicate, it deletes the other note. See ProphecyEntity.
+        val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DROP INDEX IF EXISTS `index_prophecies_title`")
             }
         }
 

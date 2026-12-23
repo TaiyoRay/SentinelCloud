@@ -23,11 +23,14 @@ interface ProphecyDao {
 
     /**
      * For toggles (pin, archive, lock, checkbox ticks) that carry the row's own id.
-     * Matches by primary key, so unlike the REPLACE insert it can never satisfy the
-     * title index by deleting a different note.
+     * Matches by primary key, so it can never touch a different note.
      */
     @Update
     suspend fun updateProphecy(prophecy: ProphecyEntity)
+
+    /** Notes moved to another folder — by hand, or because their folder was renamed. */
+    @Update
+    suspend fun updateProphecies(prophecies: List<ProphecyEntity>)
 
     @Delete
     suspend fun deleteProphecy(prophecy: ProphecyEntity)
@@ -37,17 +40,9 @@ interface ProphecyDao {
 
     // ── Folder membership ────────────────────────────────────────────────────
     // The join to note_folders is the folder *name* (case-insensitive), so folder
-    // operations are string updates over the member notes. These run as single
-    // statements so a rename or bulk move can never half-apply.
-
-    @Query("UPDATE prophecies SET folder = :newName WHERE folder IS NOT NULL AND LOWER(TRIM(folder)) = LOWER(:oldName)")
-    suspend fun renameFolderRefs(oldName: String, newName: String)
-
-    @Query("UPDATE prophecies SET folder = NULL WHERE folder IS NOT NULL AND LOWER(TRIM(folder)) = LOWER(:name)")
-    suspend fun clearFolderRefs(name: String)
-
-    @Query("UPDATE prophecies SET folder = :folder WHERE id IN (:ids)")
-    suspend fun moveToFolder(ids: List<Int>, folder: String?)
+    // operations rewrite the member notes. FolderTree works out which ones; the
+    // ViewModel writes them with updateProphecies in one transaction, so a rename or a
+    // bulk move can never half-apply.
 
     @Query("UPDATE prophecies SET isArchived = 1, isPinned = 0 WHERE id IN (:ids)")
     suspend fun archiveNotes(ids: List<Int>)

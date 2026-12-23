@@ -22,13 +22,13 @@ object PhoneVault {
      * `… (2)`, and the rename syncs back out like any edit. Folders are the exception:
      * notes join a folder by name, so two folder records with one name are one folder —
      * the duplicate is dropped (a locked one is preferred, so no folder loses its seal)
-     * and its notes stay exactly where they were.
+     * and its notes stay exactly where they were. Notes are not here at all: their table
+     * has no unique index, so two of one title are simply two notes.
      */
     fun resolveClashes(b: MasterBackup): MasterBackup {
         val logins = rename(b.logins, { "${it.siteName}\u0000${it.username}" }, { it.uid }) { r, n -> r.copy(siteName = mark(r.siteName, n)) }
         val artifacts = rename(b.artifacts, { "${it.label1}\u0000${it.label2}" }, { it.uid }) { r, n -> r.copy(label1 = mark(r.label1, n)) }
         val chronicles = rename(b.chronicles, { it.title }, { it.uid }) { r, n -> r.copy(title = mark(r.title, n)) }
-        val prophecies = rename(b.prophecies, { it.title }, { it.uid }) { r, n -> r.copy(title = mark(r.title, n)) }
         val accounts = rename(b.accounts, { it.name }, { it.uid }) { r, n -> r.copy(name = mark(r.name, n)) }
         val ledger = rename(b.ledger, { "${it.accountId}\u0000${it.title}\u0000${it.amount}\u0000${it.timestamp}" }, { it.uid }) { r, n -> r.copy(title = mark(r.title, n)) }
         val folders = b.noteFolders
@@ -37,9 +37,9 @@ object PhoneVault {
             .map { group -> group.minWith(compareBy<FolderEntity>({ !it.isLocked }, { it.passcodeHash == null }, { it.uid ?: "" }, { it.id })) }
             .toSet()
         val keptFolders = if (folders.size == b.noteFolders.size) b.noteFolders else b.noteFolders.filter { it in folders }
-        if (logins === b.logins && artifacts === b.artifacts && chronicles === b.chronicles && prophecies === b.prophecies &&
+        if (logins === b.logins && artifacts === b.artifacts && chronicles === b.chronicles &&
             accounts === b.accounts && ledger === b.ledger && keptFolders === b.noteFolders) return b
-        return b.copy(logins = logins, artifacts = artifacts, chronicles = chronicles, prophecies = prophecies,
+        return b.copy(logins = logins, artifacts = artifacts, chronicles = chronicles,
             accounts = accounts, ledger = ledger, noteFolders = keptFolders)
     }
 

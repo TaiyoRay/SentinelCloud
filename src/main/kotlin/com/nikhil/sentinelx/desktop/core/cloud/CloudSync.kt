@@ -1,5 +1,6 @@
 package com.nikhil.sentinelx.desktop.core.cloud
 
+import com.google.gson.Gson
 import com.nikhil.sentinelx.desktop.core.format.MasterBackup
 import com.nikhil.sentinelx.desktop.core.format.VaultMerge
 import com.nikhil.sentinelx.desktop.core.format.withUniqueIds
@@ -24,7 +25,34 @@ data class SyncState(
     /** False until this device's first sync, which merges its vault into the account's. */
     val linked: Boolean = false,
     val known: Map<String, Known> = emptyMap(),
+    /**
+     * Uploads whose answer has not been written down yet: uid → hash of what was sent.
+     * Saved before the upload leaves. A device locked, closed or cut off in between finds
+     * out from here, next time, that the cloud has had this version — without it, its own
+     * copy looks like a new edit, and an edit beats a delete.
+     */
+    val sent: Map<String, String> = emptyMap(),
 )
+
+/** [SyncState] as the file each device keeps (sealed) beside its vault. */
+object SyncFile {
+    private class Stored(
+        val cursor: Long, val linked: Boolean, val known: Map<String, List<Any?>>,
+        /** Null in files written by 1.1.0 and older, which ignore it in newer ones. */
+        val sent: Map<String, String>?,
+    )
+
+    private val gson = Gson()
+
+    fun write(s: SyncState): String =
+        gson.toJson(Stored(s.cursor, s.linked, s.known.mapValues { listOf(it.value.seq, it.value.hash) }, s.sent))
+
+    /** Null when the file is damaged: the device then links again as if it were new. */
+    fun read(json: String): SyncState? = runCatching {
+        val s = gson.fromJson(json, Stored::class.java)
+        SyncState(s.cursor, s.linked, s.known.mapValues { (_, v) -> Known((v[0] as Number).toLong(), v.getOrNull(1) as String?) }, s.sent.orEmpty())
+    }.getOrNull()
+}
 
 /**
  * Two-way sync between one device's vault and its SentinelX Cloud account.
@@ -39,7 +67,10 @@ data class SyncState(
  *   up; a record that differs is kept as a second, marked copy — never overwritten.
  * - **Edited on both sides:** the server's version wins here; this device's version
  *   stays in Version History (every save is snapshotted).
- * - **Edited on one side, deleted on the other:** the edit wins.
+ * - **Edited on one side, deleted on the other:** the edit wins. Only a real edit does:
+ *   a copy the cloud has already had is not one ([SyncState.sent]), nor is a record sent
+ *   again unchanged, nor a copy this device can't say anything about (it lost its sync
+ *   position). Those follow the delete, or deleted records come back.
  * - Pushes carry the seq they are based on. If another device got there first the
  *   server refuses the item, and the next round pulls it before pushing again.
  */
@@ -90,6 +121,9 @@ class CloudSync(private val cipher: VaultCipher) {
         if (firstJoin) {
             val remoteLive = pulled.changes.filter { it.second != null }.map { CloudChange(it.first.uid, it.second) }
             pulled.changes.forEach { (r, _) -> if (r.deleted) known[r.uid] = Known(r.seq, null) }
+            // Normally this vault is new to the account. If it isn't (the sync position was
+            // lost), it may still hold records that have since been deleted there.
+            b = CloudItems.apply(b, pulled.changes.filter { it.first.deleted }.map { CloudChange(it.first.uid, null) })
             if (remoteLive.isNotEmpty()) {
                 val remoteVault = CloudItems.apply(MasterBackup(), remoteLive)
                 val merged = VaultMerge.apply(remoteVault, b, VaultMerge.Mode.MERGE, VaultMerge.DuplicatePolicy.KEEP_BOTH).vault
@@ -114,11 +148,22 @@ class CloudSync(private val cipher: VaultCipher) {
                 // Our own push coming back, or something already seen.
                 if (k != null && k.seq >= r.seq) continue
                 val l = mine[r.uid]
-                val localChanged = l != null && l.hash != k?.hash
+                val sent = state.sent[r.uid]
+                val localChanged = l != null && l.hash != k?.hash && l.hash != sent
                 if (item == null) {
                     // Deleted elsewhere. An edit here beats it; otherwise delete here too.
-                    if (!localChanged) apply += CloudChange(r.uid, null)
+                    // A record with no history at all is on the server, so it got there
+                    // from here or came from there: a leftover copy, not an edit.
+                    val leftover = k == null && sent == null
+                    if (!localChanged || leftover) apply += CloudChange(r.uid, null)
                     known[r.uid] = Known(r.seq, null)
+                } else if (item.hash == sent) {
+                    // This device's own upload, whose answer it never saw. Whatever happened
+                    // here since — another edit, a delete — is newer.
+                    known[r.uid] = Known(r.seq, sent)
+                } else if (k?.hash != null && CloudItems.ownHash(item) == k.hash) {
+                    // Sent again with nothing changed: no reason to undo an edit or a delete here.
+                    known[r.uid] = Known(r.seq, k.hash)
                 } else {
                     apply += CloudChange(r.uid, item)
                     taken[r.uid] = Taken(r.seq, l?.hash, localChanged)
@@ -143,7 +188,9 @@ class CloudSync(private val cipher: VaultCipher) {
         for ((uid, k) in known) {
             if (k.hash != null && uid !in mine) pending += Pending(PushItem(uid, k.seq, deleted = true), null)
         }
-        return Plan(b, SyncState(pulled.cursor, linked = true, known = known), pending, applied, overwritten, firstJoin)
+        // Everything sent before is answered by the pull above, so only this round's counts.
+        val sending = pending.mapNotNull { p -> p.hash?.let { p.push.uid to it } }.toMap()
+        return Plan(b, SyncState(pulled.cursor, linked = true, known = known, sent = sending), pending, applied, overwritten, firstJoin)
     }
 
     /** Sends [pending] in batches. */
@@ -164,7 +211,7 @@ class CloudSync(private val cipher: VaultCipher) {
                 else -> { known[res.uid] = Known(res.seq, p.hash); pushed++ }
             }
         }
-        return Settled(state.copy(known = known), pushed, conflicts)
+        return Settled(state.copy(known = known, sent = state.sent - results.map { it.uid }.toSet()), pushed, conflicts)
     }
 
     fun run(local: MasterBackup, state: SyncState, transport: CloudTransport): Outcome {

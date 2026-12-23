@@ -34,7 +34,7 @@ import com.nikhil.sentinelx.ui.components.cloudAgo
 import com.nikhil.sentinelx.cloud.PhoneCloud
 import com.nikhil.sentinelx.ui.screens.*
 import com.nikhil.sentinelx.ui.theme.ObsidianMotion
-import com.nikhil.sentinelx.data.folderKey
+import com.nikhil.sentinelx.data.FolderTree
 import com.nikhil.sentinelx.data.isOverdue
 import com.nikhil.sentinelx.data.isPaid
 import com.nikhil.sentinelx.ui.theme.SealCurtain
@@ -289,8 +289,8 @@ fun SentinelNavGraph(
             val chronicles by vViewModel.allChronicles.collectAsState()
             val net by vViewModel.vaultNet.collectAsState()
             val bills by vViewModel.allBills.collectAsState()
-            val sealedFolders = folders.filter { it.isLocked }.mapNotNull { folderKey(it.name) }.toSet()
-            val visibleNotes = notes.count { !it.isArchived && folderKey(it.folder) !in sealedFolders }
+            val sealedFolders = FolderTree.closedKeys(folders)
+            val visibleNotes = notes.count { !it.isArchived && FolderTree.gate(it.folder, sealedFolders) == null }
             val unpaid = bills.count { !it.isPaid() }
             val overdue = bills.count { !it.isPaid() && it.isOverdue() }
             Box(Modifier.fillMaxSize()) {

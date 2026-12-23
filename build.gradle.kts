@@ -13,7 +13,7 @@ plugins {
 }
 
 group = "com.nikhil.sentinelcloud"
-version = "1.1.0"
+version = "1.2.0"
 
 // No jvmToolchain() here on purpose. Requesting a specific toolchain makes Gradle
 // hunt for that exact JDK and fail if it is absent — this machine has only the
@@ -168,7 +168,7 @@ compose.desktop {
             }
             targetFormats(*hostTargets.toTypedArray())
             packageName = "SentinelCloud"
-            packageVersion = "1.1.0"
+            packageVersion = "1.2.0"
             description = "Your SentinelX-style vault, synced across your computers"
             vendor = "Nikhil"
             copyright = "© 2026 Nikhil. All rights reserved."

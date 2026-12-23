@@ -82,23 +82,14 @@ fun ProphecyForgeScreen(
     var isSealing     by remember { mutableStateOf(false) }
     var activeRune    by remember { mutableStateOf("Σ") }
 
-    // The title is the note's identity on both apps (unique index + merge key), and
-    // every insert is REPLACE — an unguarded duplicate would silently destroy the
-    // other note rather than fail. So the clash is caught here, before the seal.
-    val titleClash = remember(title, allNotes) {
-        val trimmed = title.trim()
-        if (trimmed.isEmpty()) null
-        else allNotes.firstOrNull {
-            it.title.trim().equals(trimmed, ignoreCase = true) && it.id != editingProphecy?.id
-        }
+    // A note is its title in its folder, on every device: the same title is fine in
+    // another folder, but two in one could not be told apart by a merge. So the clash is
+    // caught here, before the seal.
+    val titleClash = remember(title, folderText, allNotes) {
+        FolderTree.titleClash(title, folderText, editingProphecy, allNotes)
     }
-    val freeTitle = remember(titleClash, allNotes) {
-        titleClash?.let { clash ->
-            val base = clash.title.trim()
-            (2..99).asSequence()
-                .map { "$base ($it)" }
-                .first { candidate -> allNotes.none { it.title.trim().equals(candidate, true) } }
-        }
+    val freeTitle = remember(titleClash, folderText, allNotes) {
+        titleClash?.let { FolderTree.freeTitle(it.title, folderText, allNotes) }
     }
 
     val audioPlayer = remember {
@@ -241,7 +232,8 @@ fun ProphecyForgeScreen(
                             Spacer(Modifier.height(8.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    "⚠ \"${titleClash.title}\" already exists — the title is the note's identity.",
+                                    "⚠ \"${titleClash.title}\" already exists " +
+                                        (titleClash.folderName()?.let { "in $it." } ?: "outside any folder."),
                                     color = ExpenseRed, fontSize = 14.sp, lineHeight = 18.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.weight(1f)
@@ -505,18 +497,20 @@ fun ProphecyForgeScreen(
                         }
                         // Existing folders as one-tap chips — picking beats spelling,
                         // and a typo here would quietly start a second folder. Records
-                        // come first so an empty (note-less) tome is still offered.
+                        // count too, so an empty (note-less) tome is still offered. A
+                        // tome inside a sealed one is left out: its name is sealed as well.
                         val folderRecords by vViewModel.allFolders.collectAsState()
-                        val knownFolders = remember(allNotes, folderRecords) {
-                            (folderRecords.map { it.name } + allNotes.mapNotNull { it.folderName() })
-                                .distinctBy { it.lowercase() }
-                                .sortedWith(String.CASE_INSENSITIVE_ORDER)
+                        val unlockedFolders = vViewModel.unlockedFolders
+                        val knownFolders = remember(allNotes, folderRecords, unlockedFolders) {
+                            val closed = FolderTree.closedKeys(folderRecords, unlockedFolders)
+                            FolderTree.allNames(folderRecords, allNotes)
+                                .filter { FolderTree.gate(FolderTree.parent(it), closed) == null }
                         }
                         val folderSuggestions = remember(folderText, knownFolders) {
                             knownFolders.filter {
                                 !it.equals(folderText.trim(), true) &&
                                     (folderText.isBlank() || it.contains(folderText.trim(), true))
-                            }.take(6)
+                            }.take(12)
                         }
                         if (folderSuggestions.isNotEmpty()) {
                             Spacer(Modifier.height(8.dp))

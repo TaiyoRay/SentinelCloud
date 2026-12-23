@@ -60,24 +60,8 @@ private val NoteGlass = Brush.linearGradient(listOf(ObsidianGlassTop, ObsidianGl
 /** How note lists are ordered. Cycled by the sort chip; pinned always float first. */
 private val sortModes = listOf("RECENT", "TITLE", "SIGIL")
 
-/**
- * One folder as the screen sees it — a record if the user customised it, or an
- * implicit folder that exists only through the `folder` strings on its notes.
- */
-private data class FolderView(
-    val record: FolderEntity?,
-    val name: String,
-    val key: String,
-    val count: Int,
-    val locked: Boolean,
-    /** Locked and not yet opened this session — contents hidden everywhere. */
-    val sealed: Boolean,
-    val glyph: String,
-    val colorHex: String?
-) {
-    /** The entity folder operations act on; id 0 materialises an implicit folder. */
-    fun entity(): FolderEntity = record ?: FolderEntity(name = name)
-}
+/** One tome as the screen sees it. The tree, the counts and the seals are worked out there. */
+private typealias FolderView = FolderNode
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -109,40 +93,20 @@ fun ProphecyListScreen(
 
     // ── Derived folder + note structure ────────────────────────────────────────
     val folderViews = remember(prophecies, folderRecords, unlockedFolders) {
-        val active = prophecies.filter { !it.isArchived }
-        val countByKey = active.mapNotNull { folderKey(it.folder) }.groupingBy { it }.eachCount()
-        val views = LinkedHashMap<String, FolderView>()
-        folderRecords.forEach { rec ->
-            val key = folderKey(rec.name) ?: return@forEach
-            views[key] = FolderView(
-                record = rec, name = rec.name, key = key,
-                count = countByKey[key] ?: 0,
-                locked = rec.isLocked,
-                sealed = rec.isLocked && key !in unlockedFolders,
-                glyph = rec.displayGlyph(), colorHex = rec.colorHex
-            )
-        }
-        // Folders that exist only as strings on notes — every pre-v9 vault.
-        active.forEach { note ->
-            val name = note.folderName() ?: return@forEach
-            val key = folderKey(name) ?: return@forEach
-            if (key !in views) {
-                views[key] = FolderView(
-                    record = null, name = name, key = key,
-                    count = countByKey[key] ?: 0,
-                    locked = false, sealed = false,
-                    glyph = NoteFolders.DEFAULT_GLYPH, colorHex = null
-                )
-            }
-        }
-        views.values.sortedBy { it.name.lowercase() }
+        FolderTree.build(folderRecords, prophecies.filter { !it.isArchived }, unlockedFolders)
     }
-    val sealedKeys = remember(folderViews) { folderViews.filter { it.sealed }.map { it.key }.toSet() }
-    val openFolder = folderViews.firstOrNull { it.key == openFolderKey }
+    val sealedKeys = remember(folderRecords, unlockedFolders) {
+        FolderTree.closedKeys(folderRecords, unlockedFolders)
+    }
+    val openFolder = folderViews.firstOrNull { it.key == openFolderKey && !it.sealed && !it.hidden }
+    // The tomes on show: those at the top, or those directly inside the open one.
+    val shelf = folderViews.filter { it.parentKey == openFolder?.key }
 
-    // A folder that vanished (deleted, renamed elsewhere, emptied implicit) closes.
-    LaunchedEffect(folderViews.map { it.key }) {
-        if (openFolderKey != null && openFolder == null) openFolderKey = null
+    // A folder that vanished (deleted, renamed elsewhere, emptied implicit) or re-sealed
+    // closes, back to the nearest one around it that is still open.
+    LaunchedEffect(folderViews.map { Triple(it.key, it.sealed, it.hidden) }) {
+        val open = folderViews.filter { !it.sealed && !it.hidden }.map { it.key }.toSet()
+        while (openFolderKey != null && openFolderKey !in open) openFolderKey = FolderTree.parent(openFolderKey)
     }
     // Changing view drops any half-made selection — its notes may no longer be visible.
     LaunchedEffect(openFolderKey, showArchive) { selection = setOf() }
@@ -156,10 +120,11 @@ fun ProphecyListScreen(
     val active = remember(prophecies) { prophecies.filter { !it.isArchived } }
     val archived = remember(prophecies) { prophecies.filter { it.isArchived } }
 
-    // The one visibility rule: a sealed folder's notes appear nowhere — not in
-    // search, not in the Crypt, not as pinned — until the folder is opened.
-    val visibleActive = remember(active, sealedKeys) { active.filter { folderKey(it.folder) !in sealedKeys } }
-    val visibleArchived = remember(archived, sealedKeys) { archived.filter { folderKey(it.folder) !in sealedKeys } }
+    // The one visibility rule: what is behind a seal appears nowhere — not in search,
+    // not in the Crypt, not as pinned — until the folder is opened. A seal on a tome
+    // covers the tomes inside it, which is why this asks gate() and nothing simpler.
+    val visibleActive = remember(active, sealedKeys) { active.filter { FolderTree.gate(it.folder, sealedKeys) == null } }
+    val visibleArchived = remember(archived, sealedKeys) { archived.filter { FolderTree.gate(it.folder, sealedKeys) == null } }
 
     val searching = query.isNotBlank()
 
@@ -172,7 +137,11 @@ fun ProphecyListScreen(
             plainNotes = sort(visibleArchived.filter { it.matchesQuery(query) })
         }
         openFolder != null -> {
-            val members = active.filter { folderKey(it.folder) == openFolder.key && it.matchesQuery(query) }
+            // A search in here reaches into the tomes inside; browsing shows only its own.
+            val members = visibleActive.filter {
+                (folderKey(it.folder) == openFolder.key ||
+                    (searching && FolderTree.isInside(it.folder, openFolder.name))) && it.matchesQuery(query)
+            }
             val split = sort(members).partition { it.isPinned }
             pinnedNotes = split.first
             plainNotes = split.second
@@ -192,14 +161,14 @@ fun ProphecyListScreen(
     // Sealed folders whose hidden notes match the current view — shown as one
     // aggregate row each, so the seal hides the contents without lying about them.
     val sealedMatches = remember(folderViews, prophecies, query, showArchive, openFolderKey) {
-        if (openFolderKey != null) emptyList()
-        else folderViews.filter { it.sealed }.mapNotNull { view ->
-            val hidden = prophecies.count {
-                it.isArchived == showArchive &&
-                    folderKey(it.folder) == view.key &&
-                    it.matchesQuery(query)
-            }
-            if (hidden > 0 && (searching || showArchive)) view to hidden else null
+        if (!searching && !showArchive) emptyList()
+        else {
+            // Counted against the outermost seal: a tome inside it is not even named.
+            val hidden = prophecies.filter {
+                it.isArchived == showArchive && it.matchesQuery(query) &&
+                    (openFolder == null || FolderTree.isInside(it.folder, openFolder.name))
+            }.mapNotNull { FolderTree.gate(it.folder, sealedKeys) }.groupingBy { it }.eachCount()
+            folderViews.mapNotNull { view -> hidden[view.key]?.let { view to it } }
         }
     }
 
@@ -227,7 +196,8 @@ fun ProphecyListScreen(
     BackHandler(enabled = selection.isNotEmpty() || openFolderKey != null || showArchive) {
         when {
             selection.isNotEmpty() -> selection = setOf()
-            openFolderKey != null -> openFolderKey = null
+            // Up one level, not all the way out.
+            openFolderKey != null -> openFolderKey = FolderTree.parent(openFolderKey)
             else -> showArchive = false
         }
     }
@@ -277,7 +247,7 @@ fun ProphecyListScreen(
                         1 -> openFolder?.let { folder ->
                             FolderHeaderBar(
                                 folder = folder,
-                                onBack = { openFolderKey = null },
+                                onBack = { openFolderKey = folder.parentKey },
                                 onLock = { lockDialogFor = folder },
                                 onSettings = { settingsFor = folder }
                             )
@@ -300,7 +270,7 @@ fun ProphecyListScreen(
                                 Spacer(Modifier.height(2.dp))
                                 Text(
                                     if (showArchive) "${archived.size} INSCRIPTIONS AT REST"
-                                    else "${active.size} INSCRIPTIONS · ${folderViews.size} TOMES",
+                                    else "${active.size} INSCRIPTIONS · ${folderViews.count { !it.hidden }} TOMES",
                                     color = if (showArchive) PurpleMystic.copy(0.8f) else TextSubtle,
                                     fontSize = 10.sp,
                                     fontFamily = CinzelFamily,
@@ -382,6 +352,8 @@ fun ProphecyListScreen(
                             selected = showArchive,
                             tint = PurpleMystic
                         ) { showArchive = !showArchive }
+                    } else {
+                        SmallChip("＋ SUB-TOME", selected = false, tint = GoldTarnished) { showNewFolder = true }
                     }
                     Spacer(Modifier.weight(1f))
                     SortChip(sortModes[sortIndex]) { sortIndex = (sortIndex + 1) % sortModes.size }
@@ -390,7 +362,7 @@ fun ProphecyListScreen(
                 Spacer(Modifier.height(14.dp))
 
                 // ── Grid ───────────────────────────────────────────────────
-                val showFolders = openFolder == null && !showArchive && !searching
+                val showFolders = !showArchive && !searching && (openFolder == null || shelf.isNotEmpty())
                 if (pinnedNotes.isEmpty() && plainNotes.isEmpty() && sealedMatches.isEmpty() &&
                     !(showFolders && folderViews.isNotEmpty())
                 ) {
@@ -413,9 +385,9 @@ fun ProphecyListScreen(
                         // their new places instead of teleporting.
                         if (showFolders) {
                             item(key = "folders-label", span = StaggeredGridItemSpan.FullLine) {
-                                SectionTag("TOMES", GoldTarnished, Modifier.animateItem())
+                                SectionTag(if (openFolder == null) "TOMES" else "SUB-TOMES", GoldTarnished, Modifier.animateItem())
                             }
-                            itemsIndexed(folderViews, key = { _, it -> "folder:${it.key}" }) { index, view ->
+                            itemsIndexed(shelf, key = { _, it -> "folder:${it.key}" }) { index, view ->
                                 FolderTile(
                                     view = view,
                                     index = index,
@@ -430,7 +402,8 @@ fun ProphecyListScreen(
                                     }
                                 )
                             }
-                            item(key = "folder-new") {
+                            // Inside a tome the "＋ SUB-TOME" chip above does this job.
+                            if (openFolder == null) item(key = "folder-new") {
                                 NewFolderTile(
                                     Modifier
                                         .animateItem(placementSpec = SentinelMotion.default())
@@ -454,7 +427,7 @@ fun ProphecyListScreen(
                             items(pinnedNotes, key = { it.id }) { prophecy ->
                                 PremiumProphecyCard(
                                     prophecy = prophecy,
-                                    showFolder = openFolder == null,
+                                    showFolder = openFolder?.key != folderKey(prophecy.folder),
                                     selected = if (selection.isEmpty()) null else prophecy.id in selection,
                                     modifier = Modifier
                                         .animateItem(placementSpec = SentinelMotion.default())
@@ -488,7 +461,7 @@ fun ProphecyListScreen(
                             items(plainNotes, key = { it.id }) { prophecy ->
                                 PremiumProphecyCard(
                                     prophecy = prophecy,
-                                    showFolder = openFolder == null,
+                                    showFolder = openFolder?.key != folderKey(prophecy.folder),
                                     selected = if (selection.isEmpty()) null else prophecy.id in selection,
                                     modifier = Modifier
                                         .animateItem(placementSpec = SentinelMotion.default())
@@ -557,13 +530,17 @@ fun ProphecyListScreen(
                 )
             }
 
+            // A tome can go into any that is open to you, except itself and its own inside.
+            val homes = folderViews.filter { !it.sealed && !it.hidden }
+
             settingsFor?.let { view ->
                 FolderSettingsDialog(
                     folder = view,
-                    takenNames = folderViews.filter { it.key != view.key }.map { it.name },
+                    homes = homes.filter { it.key != view.key && !FolderTree.isInside(it.name, view.name) },
+                    takenKeys = folderViews.map { it.key }.toSet() - view.key,
                     onApply = { newName, glyph, colorHex ->
                         val styled = view.entity().copy(glyph = glyph, colorHex = colorHex)
-                        if (!newName.trim().equals(view.name, ignoreCase = false) && newName.isNotBlank()) {
+                        if (newName != view.name && newName.isNotBlank()) {
                             vViewModel.renameFolder(styled, newName)
                             if (openFolderKey == view.key) openFolderKey = folderKey(newName)
                         } else {
@@ -573,7 +550,7 @@ fun ProphecyListScreen(
                     },
                     onDelete = {
                         vViewModel.deleteFolder(view.entity())
-                        if (openFolderKey == view.key) openFolderKey = null
+                        if (openFolderKey == view.key) openFolderKey = view.parentKey
                         settingsFor = null
                     },
                     onDismiss = { settingsFor = null }
@@ -582,7 +559,9 @@ fun ProphecyListScreen(
 
             if (showNewFolder) {
                 NewFolderDialog(
-                    takenNames = folderViews.map { it.name },
+                    homes = homes,
+                    startIn = openFolder?.name,
+                    takenKeys = folderViews.map { it.key }.toSet(),
                     onCreate = { name, glyph, colorHex ->
                         vViewModel.saveFolder(FolderEntity(name = name, glyph = glyph, colorHex = colorHex))
                         showNewFolder = false
@@ -593,7 +572,8 @@ fun ProphecyListScreen(
 
             if (showMovePicker) {
                 MovePickerDialog(
-                    folders = folderViews,
+                    folders = folderViews.filter { !it.hidden },
+                    inside = openFolder,
                     count = selection.size,
                     onPick = { folderName ->
                         vViewModel.bulkMoveToFolder(selection, folderName)
@@ -740,8 +720,15 @@ private fun FolderHeaderBar(
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
+            // Where this tome sits, so two called "Bills" can be told apart.
+            folder.parent?.let {
+                Text(
+                    "$it ›", color = GoldTarnished.copy(0.75f), fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+            }
             Text(
-                folder.name.uppercase(),
+                folder.leaf.uppercase(),
                 style = TextStyle(brush = GoldInscription),
                 fontSize = 21.sp,
                 fontWeight = FontWeight.ExtraBold,
@@ -971,6 +958,15 @@ private fun FolderTile(
                         Text(view.glyph, color = accent, fontSize = 18.sp, fontFamily = CinzelFamily)
                     }
                     Spacer(Modifier.weight(1f))
+                    if (view.children > 0 && !view.sealed) {
+                        Icon(Icons.Default.Folder, null, tint = accent.copy(0.75f), modifier = Modifier.size(13.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            "${view.children}", color = accent.copy(0.9f), fontSize = 11.sp,
+                            fontFamily = CinzelFamily, fontWeight = FontWeight.SemiBold
+                        )
+                        if (view.locked) Spacer(Modifier.width(8.dp))
+                    }
                     if (view.locked) {
                         Icon(
                             Icons.Default.Lock, null,
@@ -981,7 +977,7 @@ private fun FolderTile(
                 }
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    view.name,
+                    view.leaf,
                     color = GoldIce,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
@@ -1230,32 +1226,62 @@ private fun ColorRow(selected: String?, onSelect: (String?) -> Unit) {
     }
 }
 
+/** Which tome this one sits in — how a sub-tome is made, moved and brought back out. */
+@Composable
+private fun HomeRow(homes: List<FolderView>, selected: String?, onSelect: (String?) -> Unit) {
+    if (homes.isEmpty()) return
+    Text(
+        "INSIDE", color = GoldTarnished.copy(0.85f), fontSize = 10.sp, letterSpacing = 1.5.sp,
+        fontFamily = CinzelFamily, fontWeight = FontWeight.SemiBold
+    )
+    Spacer(Modifier.height(7.dp))
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        SmallChip("NONE", selected == null, GoldTarnished) { onSelect(null) }
+        homes.forEach { home ->
+            SmallChip(home.name, folderKey(selected) == home.key, GoldTarnished) { onSelect(home.name) }
+        }
+    }
+    Spacer(Modifier.height(14.dp))
+}
+
 @Composable
 private fun NewFolderDialog(
-    takenNames: List<String>,
+    homes: List<FolderView>,
+    /** The open tome, where a new one starts; null on the home screen. */
+    startIn: String?,
+    takenKeys: Set<String>,
     onCreate: (name: String, glyph: String, colorHex: String?) -> Unit,
     onDismiss: () -> Unit
 ) {
     var name by remember { mutableStateOf("") }
     var glyph by remember { mutableStateOf(NoteFolders.DEFAULT_GLYPH) }
     var colorHex by remember { mutableStateOf<String?>(null) }
-    val clash = takenNames.any { it.trim().equals(name.trim(), true) } && name.isNotBlank()
+    var home by remember { mutableStateOf(startIn) }
+    val path = FolderTree.child(home, name)
+    val clash = folderKey(name) != null && folderKey(path) in takenKeys
 
-    DialogShell("FORGE A TOME", onDismiss = onDismiss) {
+    DialogShell(if (home == null) "FORGE A TOME" else "FORGE A SUB-TOME", onDismiss = onDismiss) {
         DialogField(name, { name = it }, "Name this tome…")
         if (clash) {
             Spacer(Modifier.height(6.dp))
-            Text("A tome with this name already exists.", color = ExpenseRed, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                "A tome with this name already exists " + (home?.let { "in $it." } ?: "here."),
+                color = ExpenseRed, fontSize = 14.sp, fontWeight = FontWeight.SemiBold
+            )
         }
         Spacer(Modifier.height(14.dp))
+        HomeRow(homes, home) { home = it }
         GlyphRow(glyph, parseNoteColor(colorHex) ?: GoldTarnished) { glyph = it }
         Spacer(Modifier.height(12.dp))
         ColorRow(colorHex) { colorHex = it }
         Spacer(Modifier.height(18.dp))
         DialogActions(
             "CREATE",
-            confirmEnabled = name.isNotBlank() && !clash,
-            onConfirm = { onCreate(name.trim(), glyph, colorHex) },
+            confirmEnabled = folderKey(name) != null && !clash,
+            onConfirm = { onCreate(path, glyph, colorHex) },
             onDismiss = onDismiss
         )
     }
@@ -1264,24 +1290,32 @@ private fun NewFolderDialog(
 @Composable
 private fun FolderSettingsDialog(
     folder: FolderView,
-    takenNames: List<String>,
+    homes: List<FolderView>,
+    takenKeys: Set<String>,
+    /** The new name is the full path. */
     onApply: (newName: String, glyph: String, colorHex: String?) -> Unit,
     onDelete: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    var name by remember { mutableStateOf(folder.name) }
+    var name by remember { mutableStateOf(folder.leaf) }
+    var home by remember { mutableStateOf(folder.parent) }
     var glyph by remember { mutableStateOf(folder.glyph) }
     var colorHex by remember { mutableStateOf(folder.colorHex) }
     var confirmDelete by remember { mutableStateOf(false) }
-    val clash = takenNames.any { it.trim().equals(name.trim(), true) } && name.isNotBlank()
+    val path = FolderTree.child(home, name)
+    val clash = folderKey(name) != null && folderKey(path) in takenKeys
 
-    DialogShell("TOME OF ${folder.name.uppercase().take(18)}", onDismiss = onDismiss) {
+    DialogShell("TOME OF ${folder.leaf.uppercase().take(18)}", onDismiss = onDismiss) {
         DialogField(name, { name = it }, "Name")
         if (clash) {
             Spacer(Modifier.height(6.dp))
-            Text("Another tome already bears this name.", color = ExpenseRed, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                "Another tome already bears this name " + (home?.let { "in $it." } ?: "here."),
+                color = ExpenseRed, fontSize = 14.sp, fontWeight = FontWeight.SemiBold
+            )
         }
         Spacer(Modifier.height(14.dp))
+        HomeRow(homes, home) { home = it }
         GlyphRow(glyph, parseNoteColor(colorHex) ?: GoldTarnished) { glyph = it }
         Spacer(Modifier.height(12.dp))
         ColorRow(colorHex) { colorHex = it }
@@ -1296,22 +1330,26 @@ private fun FolderSettingsDialog(
             Icon(Icons.Default.Delete, null, tint = ExpenseRed.copy(0.85f), modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(8.dp))
             Text(
-                "DISSOLVE TOME — its notes go loose, nothing is deleted",
+                "DISSOLVE TOME — " + when {
+                    folder.parent != null -> "what it holds moves up to ${folder.parent}"
+                    folder.children > 0 -> "its notes and sub-tomes come out"
+                    else -> "its notes go loose"
+                } + ", nothing is deleted",
                 color = ExpenseRed.copy(0.85f), fontSize = 14.sp, fontWeight = FontWeight.SemiBold
             )
         }
         Spacer(Modifier.height(10.dp))
         DialogActions(
             "APPLY",
-            confirmEnabled = name.isNotBlank() && !clash,
-            onConfirm = { onApply(name.trim(), glyph, colorHex) },
+            confirmEnabled = folderKey(name) != null && !clash,
+            onConfirm = { onApply(path, glyph, colorHex) },
             onDismiss = onDismiss
         )
     }
 
     if (confirmDelete) {
         SentinelConfirmDelete(
-            itemName = "the tome \"${folder.name}\" (notes survive)",
+            itemName = "the tome \"${folder.leaf}\" (notes survive)",
             onConfirm = { confirmDelete = false; onDelete() },
             onDismiss = { confirmDelete = false }
         )
@@ -1457,6 +1495,8 @@ private fun PasscodeDialog(
 @Composable
 private fun MovePickerDialog(
     folders: List<FolderView>,
+    /** The open tome: a new one typed here is made inside it. */
+    inside: FolderView?,
     count: Int,
     onPick: (String?) -> Unit,
     onDismiss: () -> Unit
@@ -1482,13 +1522,15 @@ private fun MovePickerDialog(
                     Modifier.fillMaxWidth()
                         .clip(RoundedCornerShape(11.dp))
                         .clickable { onPick(view.name) }
-                        .padding(horizontal = 6.dp, vertical = 11.dp),
+                        // Sub-tomes step in under their parent; the list is already in tree order.
+                        .padding(start = 6.dp + 18.dp * (view.depth - 1).coerceAtMost(5), end = 6.dp)
+                        .padding(vertical = 11.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(view.glyph, color = accent, fontSize = 17.sp, fontFamily = CinzelFamily)
                     Spacer(Modifier.width(12.dp))
                     Text(
-                        view.name, color = TextParchment, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                        view.leaf, color = TextParchment, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
                     if (view.locked) {
@@ -1507,12 +1549,17 @@ private fun MovePickerDialog(
         Spacer(Modifier.height(10.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) {
-                DialogField(newName, { newName = it }, "…or forge a new tome")
+                DialogField(
+                    newName, { newName = it },
+                    if (inside == null) "…or forge a new tome" else "…or a new sub-tome of ${inside.leaf}"
+                )
             }
             Spacer(Modifier.width(8.dp))
             Box(
                 Modifier
-                    .pressable(enabled = newName.isNotBlank(), pressScale = 0.94f, onClick = { onPick(newName.trim()) })
+                    .pressable(enabled = newName.isNotBlank(), pressScale = 0.94f, onClick = {
+                        onPick(FolderTree.child(inside?.name, newName))
+                    })
                     .clip(RoundedCornerShape(11.dp))
                     .background(if (newName.isNotBlank()) GoldInscription else NoteGlass)
                     .then(

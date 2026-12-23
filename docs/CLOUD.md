@@ -85,6 +85,13 @@ record  ─AES-256-GCM(vault key, AAD "item:<uid>")─▶ blob     picture ─AE
 - After that: server wins when both sides edited (the local version stays in Version History,
   and the status line says so); an edit beats a delete on the other side; pushes carry the seq
   they are based on and a stale one is refused (`conflict`) and retried after a pull.
+- **Only a real edit beats a delete.** Up to 1.1.0 deleted records came back: a device that was
+  locked, closed or cut off after its upload landed but before it saved the answer forgot the
+  cloud had those records, so when someone deleted them its own copies looked like new edits.
+  Now `SyncState.sent` (uid → hash of what is being sent) is saved **before** the upload leaves,
+  and a copy that matches it is not an edit. Neither is a record sent again unchanged
+  (`CloudItems.ownHash`), nor a leftover on a device that lost its sync position. A device still
+  on 1.1.0 can bring records back for everyone: the server can't tell, so update them all.
 - Known hashes are of the **local re-serialisation**, never the raw download — otherwise an
   older app would see every record from a newer one as "changed" and ping-pong it forever.
 - `mutate` runs `CloudItems.keepUidsById` (editors that rebuild a record keep its uid);
@@ -120,7 +127,9 @@ ports of the desktop files and must stay identical. What only the phone has to d
 - **Room, not a JSON document.** Unique indexes + REPLACE can't hold two records with one key,
   which the desktop can. Before every write the phone renames the later uid `… (2)` (folders:
   one record kept, a locked one preferred) and sends the rename back out, so all devices end
-  up with both records under distinct names.
+  up with both records under distinct names. Notes are left alone: since phone DB v14 their
+  table has no unique index, and a title only has to be its own within its folder. A phone
+  still on 1.1.0 does rename a repeated title and sends that to every device.
 - **One Room transaction per round**, diff writes only.
 - **Unlock:** account password at sign-in, then fingerprint / screen lock (the SentinelX Seal).
   A Keystore canary invalidated by biometric enrolment makes the Seal ask for the account

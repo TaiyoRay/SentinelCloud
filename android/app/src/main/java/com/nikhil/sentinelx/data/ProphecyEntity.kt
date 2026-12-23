@@ -2,7 +2,6 @@ package com.nikhil.sentinelx.data
 
 import androidx.room.ColumnInfo
 import androidx.room.Entity
-import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
@@ -21,22 +20,18 @@ import com.google.gson.JsonParser
  * restores with the new fields at their safe defaults and a v8 archive read by an old
  * build simply drops them — no crash in either direction.
  *
- * The `title` unique index is the note's **identity** — it is what `VaultMerge` uses to
- * decide "this note already exists" on both apps. Two notes cannot share a title, even
- * in different folders; the editors enforce this before save because every `@Insert`
- * here is REPLACE and a colliding row would silently destroy the other note. If this
- * index ever changes, the identity key in **both** copies of `VaultMerge.kt` must
- * change in the same pair of commits.
+ * A note's **identity** is its title *in its folder* — [FolderTree.noteKey]. "Bills" in
+ * Work and "Bills" in Home are two notes. The merge, the editors and every move go by
+ * that pair. There is deliberately **no unique index**: until v14 the title alone had
+ * one, and with every `@Insert` here being REPLACE it deleted the other note instead of
+ * complaining.
  *
  * For checklist notes, [checkItems] is authoritative and [content] is a plain-text
  * mirror regenerated on every save ([itemsToText]). The mirror is what keeps search,
  * copy-all and pre-v8 builds working — an old build shows a checklist as readable
  * lines instead of nothing. Anything that mutates the checklist must rewrite both.
  */
-@Entity(
-    tableName = "prophecies",
-    indices = [Index(value = ["title"], unique = true)]
-)
+@Entity(tableName = "prophecies")
 data class ProphecyEntity(
     @PrimaryKey(autoGenerate = true)
     val id: Int = 0,
@@ -57,7 +52,7 @@ data class ProphecyEntity(
     val colorHex: String? = null,
     /** JSON array of checklist items, e.g. `[{"text":"Milk","done":false}]`. */
     val checkItems: String? = null,
-    /** Free-text folder name. A filter tag, not a second table — the `book` pattern. */
+    /** The folder's full path, "Work › Clients" for a sub-folder. See [FolderTree]. */
     val folder: String? = null,
     /**
      * Sentinel Cloud sync id: random, the same on every device (the local [id] is not).

@@ -77,6 +77,26 @@ object CloudItems {
         return CloudItem(uid, kind, plaintext)
     }
 
+    /**
+     * The hash a downloaded item has once it is a record in this vault. Not the hash of the
+     * download itself: phones and computers write a record's fields in a different order.
+     */
+    fun ownHash(item: CloudItem): String {
+        val d = decode(item)
+        val plain: Any = when (val r = d.record) {
+            is LoginEntity -> r.copy(uid = null)
+            is ArtifactEntity -> r.copy(uid = null)
+            is ChronicleEntity -> r.copy(uid = null)
+            is ProphecyEntity -> r.copy(uid = null)
+            is FolderEntity -> r.copy(uid = null)
+            is AccountEntity -> r.copy(uid = null)
+            is TransactionEntity -> r.copy(uid = null, accountId = 0)
+            is BillEntity -> r.copy(uid = null)
+            else -> r
+        }
+        return item(item.uid, item.kind, plain, d.accountUid).hash
+    }
+
     // ── items → vault ─────────────────────────────────────────────────────────
 
     private class Decoded(val record: Any, val accountUid: String?)
@@ -216,7 +236,7 @@ object CloudItems {
      * phone, or a Replace import) take the uid of the record they stand in for — the one
      * with the same identity in [previous] — so the cloud sees an edit, not a delete plus
      * a new record. Identity is the merge engine's: site + username, card labels, title,
-     * name, bill tuple, ledger account + title + amount + time.
+     * note title in its folder, name, bill tuple, ledger account + title + amount + time.
      */
     fun carryUids(previous: MasterBackup, next: MasterBackup): MasterBackup {
         val used = HashSet<String>()
@@ -237,7 +257,7 @@ object CloudItems {
             logins = carry(next.logins, previous.logins, { n(it.siteName) + "|" + n(it.username) }, { it.uid }) { r, u -> r.copy(uid = u) },
             artifacts = carry(next.artifacts, previous.artifacts, { n(it.label1) + "|" + n(it.label2) }, { it.uid }) { r, u -> r.copy(uid = u) },
             chronicles = carry(next.chronicles, previous.chronicles, { n(it.title) }, { it.uid }) { r, u -> r.copy(uid = u) },
-            prophecies = carry(next.prophecies, previous.prophecies, { n(it.title) }, { it.uid }) { r, u -> r.copy(uid = u) },
+            prophecies = carry(next.prophecies, previous.prophecies, { FolderTree.noteKey(it) }, { it.uid }) { r, u -> r.copy(uid = u) },
             noteFolders = carry(next.noteFolders, previous.noteFolders, { n(it.name) }, { it.uid }) { r, u -> r.copy(uid = u) },
             accounts = carry(next.accounts, previous.accounts, { n(it.name) }, { it.uid }) { r, u -> r.copy(uid = u) },
             ledger = next.ledger.map { it }.let { list ->

@@ -48,6 +48,12 @@ private class Device(var vault: MasterBackup, val server: FakeServer, key: ByteA
     var state = SyncState()
     val sync = CloudSync(VaultCipher(key))
     fun round(): CloudSync.Outcome = sync.run(vault, state, server).also { vault = it.backup; state = it.state }
+    /** The upload reaches the server, but this device is locked or cut off before the answer is saved. */
+    fun roundWithoutAnswer() {
+        val plan = sync.reconcile(vault, state, sync.pull(server, state.cursor))
+        vault = plan.backup; state = SyncFile.read(SyncFile.write(plan.state))!!
+        sync.push(server, plan.pending)
+    }
     fun edit(f: (MasterBackup) -> MasterBackup) { vault = CloudItems.keepUidsById(vault, f(vault)) }
 }
 
@@ -117,6 +123,161 @@ class CloudSyncTest {
         assertEquals(listOf("gmail|me|from-a"), sites(b.vault))
         a.round()
         assertEquals(listOf("gmail|me|from-a"), sites(a.vault))
+    }
+
+    // ── deletes stay deleted ──────────────────────────────────────────────────
+
+    @Test
+    fun `a delete holds against a device that never heard its upload arrive`() {
+        val server = FakeServer()
+        val a = Device(MasterBackup(), server, key)
+        val b = Device(MasterBackup(), server, key)
+        a.round(); b.round()
+        // A uploads two records; it is locked before the server's answer is written down.
+        a.edit { v -> v.copy(logins = listOf(login("keep", id = 1), login("junk", id = 2))) }
+        a.roundWithoutAnswer()
+        b.round()
+        b.edit { v -> v.copy(logins = v.logins.filterNot { it.siteName == "junk" }) }
+        b.round()
+        a.round(); b.round()
+        assertEquals(listOf("keep|me|pw"), sites(a.vault))
+        assertEquals(listOf("keep|me|pw"), sites(b.vault))
+        assertEquals(0, a.round().pushed)
+    }
+
+    @Test
+    fun `the same holds for an edit whose upload was never confirmed`() {
+        val server = FakeServer()
+        val a = Device(MasterBackup(logins = listOf(login("junk", id = 1))), server, key)
+        val b = Device(MasterBackup(), server, key)
+        a.round(); b.round()
+        a.edit { v -> v.copy(logins = v.logins.map { it.copy(password = "v2") }) }
+        a.roundWithoutAnswer()
+        b.round()
+        b.edit { v -> v.copy(logins = emptyList()) }
+        b.round(); a.round(); b.round()
+        assertEquals(emptyList(), sites(a.vault))
+        assertEquals(emptyList(), sites(b.vault))
+    }
+
+    @Test
+    fun `deleting a record here is not undone by this device's own unconfirmed upload`() {
+        val server = FakeServer()
+        val a = Device(MasterBackup(), server, key)
+        a.round()
+        a.edit { v -> v.copy(logins = listOf(login("junk", id = 1))) }
+        a.roundWithoutAnswer()
+        a.edit { v -> v.copy(logins = emptyList()) }
+        a.round()
+        assertEquals(emptyList(), sites(a.vault))
+        assertTrue(server.rows.values.all { it.deleted })
+    }
+
+    @Test
+    fun `an edit made after an unconfirmed upload is not replaced by the older upload`() {
+        val server = FakeServer()
+        val a = Device(MasterBackup(logins = listOf(login("gmail", id = 1))), server, key)
+        a.round()
+        a.edit { v -> v.copy(logins = v.logins.map { it.copy(password = "v2") }) }
+        a.roundWithoutAnswer()
+        a.edit { v -> v.copy(logins = v.logins.map { it.copy(password = "v3") }) }
+        assertEquals(0, a.round().overwritten)
+        assertEquals(listOf("gmail|me|v3"), sites(a.vault))
+        // ... and a real edit still beats a delete made elsewhere without seeing it.
+        val b = Device(MasterBackup(), server, key)
+        b.round()
+        a.edit { v -> v.copy(logins = v.logins.map { it.copy(password = "v4") }) }
+        a.roundWithoutAnswer()
+        a.edit { v -> v.copy(logins = v.logins.map { it.copy(password = "v5") }) }
+        b.edit { v -> v.copy(logins = emptyList()) }
+        b.round(); b.edit { v -> v.copy(logins = emptyList()) }; b.round()
+        a.round(); b.round()
+        assertEquals(listOf("gmail|me|v5"), sites(a.vault))
+        assertEquals(listOf("gmail|me|v5"), sites(b.vault))
+    }
+
+    @Test
+    fun `a device that lost its sync position does not bring deleted records back`() {
+        val server = FakeServer()
+        val a = Device(MasterBackup(logins = listOf(login("keep", id = 1), login("junk", id = 2))), server, key)
+        val b = Device(MasterBackup(), server, key)
+        a.round(); b.round()
+        a.edit { v -> v.copy(logins = v.logins.filterNot { it.siteName == "junk" } + login("new", id = 3)) }
+        a.round()
+        b.edit { v -> v.copy(logins = v.logins + login("mine", id = 9)) }
+        b.state = SyncState()
+        b.round(); a.round()
+        assertEquals(listOf("keep|me|pw", "mine|me|pw", "new|me|pw"), sites(b.vault))
+        assertEquals(sites(b.vault), sites(a.vault))
+    }
+
+    @Test
+    fun `a record sent again unchanged does not undo a delete made here`() {
+        val server = FakeServer()
+        val a = Device(MasterBackup(logins = listOf(login("junk", id = 1), login("gmail", id = 2))), server, key)
+        val b = Device(MasterBackup(), server, key)
+        a.round(); b.round()
+        // B sends both again though nothing in them changed (it thinks they are news).
+        b.state = b.state.copy(known = b.state.known.mapValues { Known(it.value.seq, "stale") })
+        b.round()
+        a.edit { v -> v.copy(logins = v.logins.filterNot { it.siteName == "junk" }.map { it.copy(password = "mine") }) }
+        assertEquals(0, a.round().overwritten)
+        b.round()
+        assertEquals(listOf("gmail|me|mine"), sites(a.vault))
+        assertEquals(listOf("gmail|me|mine"), sites(b.vault))
+    }
+
+    @Test
+    fun `what was sent is remembered across a restart, and older files still open`() {
+        val s = SyncState(7, true, mapOf("a" to Known(3, "h"), "b" to Known(4, null)), mapOf("c" to "x"))
+        assertEquals(s, SyncFile.read(SyncFile.write(s)))
+        assertEquals(SyncState(7, true, mapOf("a" to Known(3, "h"), "b" to Known(4, null))),
+            SyncFile.read("""{"cursor":7,"linked":true,"known":{"a":[3,"h"],"b":[4,null]}}"""))
+        assertEquals(null, SyncFile.read("not json"))
+    }
+
+    @Test
+    fun `putting a deleted record back on purpose still works`() {
+        val server = FakeServer()
+        val a = Device(MasterBackup(logins = listOf(login("gmail", id = 1))), server, key)
+        val b = Device(MasterBackup(), server, key)
+        a.round(); b.round()
+        val before = a.vault
+        a.edit { v -> v.copy(logins = emptyList()) }
+        a.round(); b.round()
+        assertEquals(emptyList(), sites(b.vault))
+        a.vault = before // Version History, or an archive that has it
+        a.round(); b.round()
+        assertEquals(listOf("gmail|me|pw"), sites(a.vault))
+        assertEquals(listOf("gmail|me|pw"), sites(b.vault))
+    }
+
+    @Test
+    fun `random edits, deletes and lost answers always settle, and no deleted record returns`() {
+        for (seed in 1..150) {
+            val rnd = kotlin.random.Random(seed)
+            val server = FakeServer()
+            val devices = List(3) { Device(MasterBackup(), server, key) }
+            val deleted = HashSet<String>()
+            var n = 0
+            repeat(60) {
+                val d = devices[rnd.nextInt(3)]
+                when (rnd.nextInt(8)) {
+                    0, 1 -> { val s = "site${n++}"; d.edit { v -> v.copy(logins = v.logins + login(s, id = (v.logins.maxOfOrNull { it.id } ?: 0) + 1)) } }
+                    // Records are only ever added and deleted here, so nothing may legitimately return.
+                    2, 3 -> d.vault.logins.randomOrNull(rnd)?.let { x -> deleted += x.siteName; d.edit { v -> v.copy(logins = v.logins - x) } }
+                    4 -> d.roundWithoutAnswer()
+                    // Loses its sync position and links again (a delete it had not sent yet would be lost with it).
+                    5 -> if (rnd.nextInt(4) == 0) { d.round(); d.state = SyncState(); d.round() }
+                    else -> d.round()
+                }
+            }
+            repeat(3) { devices.forEach { it.round() } }
+            devices.forEach { d ->
+                assertEquals((0 until n).map { "site$it" }.filter { it !in deleted }.sorted(), d.vault.logins.map { it.siteName }.sorted(), "seed $seed")
+                assertEquals(0, d.round().pushed, "seed $seed")
+            }
+        }
     }
 
     @Test

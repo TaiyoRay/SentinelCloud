@@ -36,7 +36,8 @@ the SentinelX handoff, still accurate for the parts this app did not change.
   last round's snapshot is only the fallback.
 - **Room can't hold what the desktop can.** Unique indexes + REPLACE mean two records with one
   key would silently lose one. `PhoneVault.resolveClashes` renames the later uid `… (2)`
-  (folders: one record kept, a locked one preferred) before any write. Never write an engine
+  (folders: one record kept, a locked one preferred) before any write. Notes are not renamed:
+  since DB v14 (`MIGRATION_13_14`) `prophecies` has no unique index. Never write an engine
   result to Room except through `reconcileForRoom`.
 - **A round is one Room transaction** (read → reconcile → diff-write), so an edit made mid-round
   waits instead of being overwritten. Writes are diffs: a no-op sync doesn't wake every Flow or
@@ -63,6 +64,10 @@ the SentinelX handoff, still accurate for the parts this app did not change.
   deletes the phone's vault. R8 keep rules
   cover `cloud.**` in case a release build is ever made — the envelope and the account file are
   Gson-by-field-name.
+- **After changing an `@Entity`, check the generated database.** kapt once reused an old copy, so
+  the build still expected an index the migration drops: a crash at launch after updating. Run
+  `./gradlew :app:kaptGenerateStubsDebugKotlin --rerun :app:kaptDebugKotlin --rerun` before a
+  release and see that `app/schemas/…/<version>.json` really changed.
 - **End-to-end checks** use a throwaway account from `cli.mjs invite --days 1`, removed afterwards
   with `cli.mjs remove-user <name> --yes`. Never leave one behind.
 
