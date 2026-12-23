@@ -45,6 +45,12 @@ data class BillEntity(
     val notes: String? = null,
     val timestamp: Long = System.currentTimeMillis(),
     /**
+     * What this type of bill knows about itself (units, plan, whose number…), how often
+     * it comes, and how it is paid: a flat JSON map, see [BillKeys]. Null on every bill
+     * saved before it existed, and dropped by older builds.
+     */
+    val details: String? = null,
+    /**
      * Sentinel Cloud sync id: random, the same on every device (the local [id] is not).
      * Null until the first sync gives it one. Never part of a merge identity.
      */

@@ -20,6 +20,15 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
 
+    <!-- Lets the bills screen see which UPI apps are installed, to hand a payment to one.
+         Visibility only: not a permission, and nothing here goes online. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="upi" />
+        </intent>
+    </queries>
+
     <!-- enableOnBackInvokedCallback: predictive back. On Android 14+ the back
          gesture drags the nav pop transition interactively — the previous screen
          peeks in from the left and the swipe can be reversed mid-flight. -->

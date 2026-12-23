@@ -13,7 +13,7 @@ plugins {
 }
 
 group = "com.nikhil.sentinelcloud"
-version = "1.0.0"
+version = "1.1.0"
 
 // No jvmToolchain() here on purpose. Requesting a specific toolchain makes Gradle
 // hunt for that exact JDK and fail if it is absent — this machine has only the
@@ -34,6 +34,9 @@ dependencies {
     // chosen over argon2-jvm, which ships native binaries that would complicate
     // packaging for Windows. The .sxv format keeps PBKDF2 (see SxvCrypto).
     implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
+
+    // Draws the UPI payment QR on the bills pane, to scan with a phone. Pure Java.
+    implementation("com.google.zxing:core:3.5.3")
 
     testImplementation(kotlin("test"))
 }
@@ -165,7 +168,7 @@ compose.desktop {
             }
             targetFormats(*hostTargets.toTypedArray())
             packageName = "SentinelCloud"
-            packageVersion = "1.0.0"
+            packageVersion = "1.1.0"
             description = "Your SentinelX-style vault, synced across your computers"
             vendor = "Nikhil"
             copyright = "© 2026 Nikhil. All rights reserved."

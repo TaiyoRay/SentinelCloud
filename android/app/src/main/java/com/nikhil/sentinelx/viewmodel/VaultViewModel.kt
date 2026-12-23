@@ -88,6 +88,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 // — a destructive commit reachable without re-authenticating.
                 pendingImport?.stagingDir?.let { BackupManager.discardStagedImages(it) }
                 pendingImport = null
+                // Gone to the UPI app: ask how it went once the vault is open again.
+                leavingToPay?.let { paymentCheck = it }
+                leavingToPay = null
             }
             lockedState = value
             // Sentinel Cloud syncs only while the vault is open.
@@ -206,7 +209,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     val allBills: StateFlow<List<BillEntity>> = billDao.getAllBills()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    var selectedBillForEdit by mutableStateOf<BillEntity?>(null)
+    /** The bill open in the forge, or left half-written when the vault sealed itself. */
+    var billForm by mutableStateOf<BillForm?>(null)
 
     fun upsertBill(bill: BillEntity, onDone: () -> Unit = {}) {
         viewModelScope.launch {
@@ -233,6 +237,58 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 )
             )
         }
+    }
+
+    /** Reads a UPI ID off a QR photo into [form], which outlives the screen that asked. */
+    fun readUpiQr(context: Context, photo: android.net.Uri, form: BillForm, onDone: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            val text = withContext(Dispatchers.IO) { com.nikhil.sentinelx.util.UpiApps.readQr(context, photo) }
+            onDone(text != null && form.takeUpi(text))
+        }
+    }
+
+    // ── PAYING A BILL ────────────────────────────────────────────────────────
+    // The payment happens in the UPI app. Leaving for it seals the vault, so the
+    // question "did it go through?" waits here and is asked once the user is back in.
+
+    class PaymentCheck(
+        val billId: Long, val title: String, val amount: Double, val app: String,
+        /** Went to set up AutoPay rather than to pay. */
+        val autopay: Boolean, val outcome: UpiOutcome = UpiOutcome.UNKNOWN
+    )
+
+    private var leavingToPay: PaymentCheck? = null
+    var paymentCheck by mutableStateOf<PaymentCheck?>(null)
+        private set
+
+    fun leavingFor(bill: BillEntity, app: String, autopay: Boolean) {
+        leavingToPay = PaymentCheck(bill.id, bill.provider.ifBlank { Bills.label(bill.billType) }, bill.amount, app, autopay)
+    }
+
+    /** The UPI app closed and said something, or nothing. */
+    fun onUpiResponse(response: String?) {
+        val check = leavingToPay ?: paymentCheck ?: return
+        leavingToPay = null
+        paymentCheck = PaymentCheck(check.billId, check.title, check.amount, check.app, check.autopay, upiOutcome(response))
+    }
+
+    /** The user's answer. Only this marks the bill; what the UPI app said never does. */
+    fun answerPaymentCheck(yes: Boolean) {
+        val check = paymentCheck ?: return
+        paymentCheck = null
+        if (!yes) return
+        viewModelScope.launch {
+            val bill = withContext(Dispatchers.IO) { billDao.getAllBillsSync() }.firstOrNull { it.id == check.billId } ?: return@launch
+            if (check.autopay) setAutopay(bill, check.app) else setBillPaid(bill, true)
+        }
+    }
+
+    /** Remembers that AutoPay is on in [app], or off with null. Nothing is set up or cancelled by this. */
+    fun setAutopay(bill: BillEntity, app: String?) {
+        val d = bill.detailMap()
+        val next = if (app != null) d + mapOf(BillKeys.AUTOPAY to BillKeys.ON, BillKeys.AUTOPAY_APP to app)
+        else d - setOf(BillKeys.AUTOPAY, BillKeys.AUTOPAY_APP, BillKeys.AUTOPAY_LIMIT)
+        viewModelScope.launch { billDao.updateBill(bill.copy(details = encodeBillDetails(next))) }
     }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)

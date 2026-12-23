@@ -29,8 +29,8 @@ android {
         applicationId = "com.nikhil.sentinelcloud"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -160,4 +160,8 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended:1.7.0")
 
     implementation("com.google.code.gson:gson:2.10.1")
+
+    // Reads a UPI ID off a photo of a payment QR code. Pure Java, no Android manifest,
+    // so it cannot bring a permission in.
+    implementation("com.google.zxing:core:3.5.3")
 }

@@ -44,8 +44,13 @@ object CloudItems {
 
     private class Envelope(val k: String, val v: Int, val d: JsonElement, val a: String? = null)
 
-    private fun item(uid: String, kind: CloudKind, record: Any, accountUid: String? = null) =
-        CloudItem(uid, kind, gson.toJson(Envelope(kind.tag, 1, gson.toJsonTree(record), accountUid)))
+    private fun item(uid: String, kind: CloudKind, record: Any, accountUid: String? = null): CloudItem {
+        val d = gson.toJsonTree(record)
+        // `details` came after 1.0.0. Left out while empty, a bill that has none still
+        // hashes as it did there, so updating the app does not push every bill again.
+        if (kind == CloudKind.BILL) d.asJsonObject.run { if (get("details")?.isJsonNull == true) remove("details") }
+        return CloudItem(uid, kind, gson.toJson(Envelope(kind.tag, 1, d, accountUid)))
+    }
 
     // ── vault → items ─────────────────────────────────────────────────────────
 
@@ -124,7 +129,11 @@ object CloudItems {
             noteFolders = b.noteFolders.merge({ it.uid }, ups(FolderEntity::class.java), deletes) { n, o -> n.copy(id = o?.id ?: 0) },
             accounts = accounts,
             ledger = b.ledger.merge({ it.uid }, txUps, deletes + droppedTx) { n, o -> n.copy(id = o?.id ?: 0L) },
-            bills = b.bills.merge({ it.uid }, ups(BillEntity::class.java), deletes) { n, o -> n.copy(id = o?.id ?: 0L) },
+            bills = b.bills.merge({ it.uid }, ups(BillEntity::class.java), deletes) { n, o ->
+                // No details means a 1.0.0 app wrote this row and dropped them (the bill
+                // editor here always saves some). Keep this device's copy.
+                n.copy(id = o?.id ?: 0L, details = n.details ?: o?.details)
+            },
         ).withUniqueIds()
     }
 

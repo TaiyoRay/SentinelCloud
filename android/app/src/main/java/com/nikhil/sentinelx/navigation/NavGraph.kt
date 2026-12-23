@@ -1,6 +1,8 @@
 package com.nikhil.sentinelx.navigation
 
 import android.content.Context
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.VisibilityThreshold
@@ -10,6 +12,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
@@ -19,7 +23,12 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.navArgument
 import android.widget.Toast
 import androidx.compose.ui.platform.LocalContext
+import com.nikhil.sentinelx.data.BillEntity
+import com.nikhil.sentinelx.data.upiLink
+import com.nikhil.sentinelx.util.UpiApp
+import com.nikhil.sentinelx.util.UpiApps
 import com.nikhil.sentinelx.ui.components.ImportConfirmSheet
+import com.nikhil.sentinelx.ui.components.PaymentCheckCard
 import com.nikhil.sentinelx.ui.components.CloudPasswordSheet
 import com.nikhil.sentinelx.ui.components.cloudAgo
 import com.nikhil.sentinelx.cloud.PhoneCloud
@@ -181,6 +190,29 @@ fun SentinelNavGraph(
     // actually been unsealed.
     ImportConfirmSheet(vViewModel) { message ->
         Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+    }
+
+    // 💸 PAYING A BILL. Registered here, above every screen, because leaving for the UPI
+    // app seals the vault and tears the bills screen down before the answer comes back.
+    val upiLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        // Another app's extras: a malformed parcel must not crash the vault.
+        vViewModel.onUpiResponse(runCatching { result.data?.getStringExtra("response") }.getOrNull())
+    }
+    fun runUpiErrand(bill: BillEntity, app: UpiApp, errand: UpiErrand) {
+        runCatching {
+            if (errand == UpiErrand.PAY) upiLauncher.launch(UpiApps.payIntent(bill.upiLink()!!, app))
+            else context.startActivity(UpiApps.homeIntent(context, app)!!)
+        }.onSuccess {
+            vViewModel.leavingFor(bill, app.label, autopay = errand == UpiErrand.SET_UP_AUTOPAY)
+        }.onFailure {
+            Toast.makeText(context, "${app.label} didn't open", Toast.LENGTH_LONG).show()
+        }
+    }
+    // Never over the Seal: it names a payee and an amount.
+    if (!vViewModel.isLocked && currentRoute != Screen.Seal.route) vViewModel.paymentCheck?.let { c ->
+        Dialog(onDismissRequest = { vViewModel.answerPaymentCheck(false) }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            PaymentCheckCard(c.title, c.amount, c.app, c.autopay, c.outcome) { vViewModel.answerPaymentCheck(it) }
+        }
     }
 
     NavHost(
@@ -540,8 +572,8 @@ fun SentinelNavGraph(
         composable(Screen.BillsBook.route) {
             BillsScreen(
                 vViewModel = vViewModel,
-                onAddBill  = { navController.navigate(Screen.BillForge.route) },
-                onEditBill = { navController.navigate(Screen.BillForge.route) },
+                onOpenForge = { navController.navigate(Screen.BillForge.route) },
+                onUpi      = ::runUpiErrand,
                 onBack     = { navController.popBackStack() }
             )
         }
@@ -552,7 +584,7 @@ fun SentinelNavGraph(
                 vViewModel = vViewModel,
                 onSave = { navController.popBackStack() },
                 onBack = {
-                    vViewModel.selectedBillForEdit = null
+                    vViewModel.billForm = null
                     navController.popBackStack()
                 }
             )

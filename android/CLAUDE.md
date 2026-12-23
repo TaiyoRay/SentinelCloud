@@ -108,7 +108,7 @@ MainActivity
   └── SentinelNavGraph (navigation/NavGraph.kt)
         └── 19 composable routes
               └── all share one VaultViewModel (AndroidViewModel)
-                    └── SentinelDatabase (Room, singleton, v11)
+                    └── SentinelDatabase (Room, singleton, v13)
                           └── 10 DAOs → 10 entities
 ```
 
@@ -518,6 +518,45 @@ table (two plain indices, **no unique index — deliberately**, see below) plus
 - **Bills stay out of the Ledger and Wealth Vision** — the cash-book double-count rule.
 
 ---
+
+## 3.8b. Bills by type, paying by UPI, AutoPay (database v13) — shipped in 1.1.0
+
+Every bill used to show the same electricity-shaped form. Now each type has its own fields,
+its own summary line and its own view. All of it hangs off **one nullable column**,
+`bills.details`: a flat JSON string map (`MIGRATION_12_13`, additive, archive version did
+NOT move; old builds drop the key).
+
+| Piece | Where |
+|---|---|
+| The engine: `BillProfiles` (fields per type), details codec, insights, "coming up", UPI link | `data/BillDetails.kt` — **identical in all four apps** apart from the package line |
+| Half-written bill, held on the ViewModel | `viewmodel/BillForm.kt` |
+| Installed UPI apps, pay intent, QR photo reader (ZXing core) | `util/UpiApps.kt` |
+| Type hero, bars, pay sheet, payment-check card | `ui/components/BillWidgets.kt` |
+| UPI launcher + "did it go through?" dialog | `navigation/NavGraph.kt` (root level) |
+
+**Rules that must not regress:**
+
+- **The app never moves money and never goes online for it.** Pay hands an ordinary
+  `upi://pay` link to a UPI app the user picks; the PIN is entered there. The manifest's
+  `<queries>` entry is visibility, not a permission. **Only the user's own answer marks a
+  bill paid**: what the UPI app returns is a hint shown in the question, never proof.
+- **AutoPay is set up in the UPI app.** `details` only remembers that it is on, where, and
+  the most it may take. No wording may suggest this app starts or cancels one. Rent has
+  `upiAutopay = false`: UPI AutoPay is a company's mandate, so rent points to a bank
+  standing instruction.
+- **Leaving for the UPI app seals the vault.** That is why the launcher sits above every
+  screen, the form lives on the ViewModel, and the payment check waits for the unlock. It
+  must never draw over the Seal.
+- **Save by copying the source bill** (`BillForm.toBill()`, the desktop's `toBill()`), never
+  by building a new `BillEntity`: a rebuild silently drops `details` (and the Cloud `uid`).
+  `draftNext()` is the opposite on purpose: a new bill, with no id and no uid.
+- **Unknown keys in `details` survive an edit**; `decodeBillDetails` never throws.
+- Merge identity is unchanged (type + provider + dueDate + amount + ref); `details` is in
+  the fingerprint in every `VaultMerge` copy.
+
+**Sync:** `CloudItems` leaves `details` out of a bill's JSON while it is null, so hashes match
+1.0.0, and an incoming bill with no `details` keeps this device's. A 1.0.0 device that edits
+a bill still drops its details from the server copy, so update every device.
 
 ## 3.9. Sentinel Cloud — a separate desktop app (Dec 2026)
 

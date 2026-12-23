@@ -337,6 +337,12 @@ data class BillEntity(
     val notes: String? = null,
     val timestamp: Long = 0L,
     /**
+     * What this type of bill knows about itself (units, plan, whose number…), how often
+     * it comes, and how it is paid: a flat JSON map, see [BillKeys]. Null on every bill
+     * saved before it existed, and dropped by older builds.
+     */
+    val details: String? = null,
+    /**
      * SentinelX Cloud sync id (desktop only). Stable across devices, unlike [id];
      * null until the record first syncs. The phone has no such column and drops the
      * key on import, which is harmless: the desktop re-links by identity (CloudIds).

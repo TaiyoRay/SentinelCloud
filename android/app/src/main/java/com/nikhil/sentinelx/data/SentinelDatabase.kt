@@ -82,7 +82,7 @@ private class DeferredEncryptedOpenHelper(
         BankTxnEntity::class,
         BillEntity::class
     ],
-    version = 12,
+    version = 13,
     // Schemas land in app/schemas/ (see kapt args in build.gradle.kts) and must be
     // committed — they are the baseline every future migration is validated against.
     exportSchema = true
@@ -154,6 +154,7 @@ abstract class SentinelDatabase : RoomDatabase() {
                         MIGRATION_9_10,
                         MIGRATION_10_11,
                         MIGRATION_11_12,
+                        MIGRATION_12_13,
                         // Direct jump migrations — Room uses these if a user skipped versions.
                         // Deliberately still targeting 6, not 7 or 8: Room chains X→6 then
                         // 6→7→8, and re-pointing four working migrations at a new version
@@ -398,6 +399,15 @@ abstract class SentinelDatabase : RoomDatabase() {
                         "note_folders", "accounts", "ledger", "bills")) {
                     safeAlter(db, "ALTER TABLE `$table` ADD COLUMN `uid` TEXT")
                 }
+            }
+        }
+
+        // ── v12 → v13 ────────────────────────────────────────────────────────
+        // One nullable column: `bills.details`, the per-type fields (units, plan, whose
+        // number…), how often the bill comes and how it is paid. See BillDetails.kt.
+        val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                safeAlter(db, "ALTER TABLE `bills` ADD COLUMN `details` TEXT")
             }
         }
 

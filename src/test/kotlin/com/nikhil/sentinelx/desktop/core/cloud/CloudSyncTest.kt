@@ -1,6 +1,8 @@
 package com.nikhil.sentinelx.desktop.core.cloud
 
 import com.nikhil.sentinelx.desktop.core.format.AccountEntity
+import com.nikhil.sentinelx.desktop.core.format.BillEntity
+import com.nikhil.sentinelx.desktop.core.format.Bills
 import com.nikhil.sentinelx.desktop.core.format.LoginEntity
 import com.nikhil.sentinelx.desktop.core.format.MasterBackup
 import com.nikhil.sentinelx.desktop.core.format.ProphecyEntity
@@ -186,5 +188,37 @@ class CloudSyncTest {
         assertEquals(before.logins.first { it.siteName == "gmail" }.uid, carried.logins.first { it.id == 10 }.uid)
         assertEquals(null, carried.logins.first { it.id == 11 }.uid)
         assertNotNull(CloudItems.withUids(carried).logins.first { it.id == 11 }.uid)
+    }
+
+    private fun bill(details: String?) = BillEntity(id = 4, billType = Bills.TYPE_ELECTRICITY, provider = "AVVNL",
+        refNo = "K1", amount = 1960.0, dueDate = 1_797_379_200_000, timestamp = 9, details = details)
+
+    @Test
+    fun `a bill without details is written exactly as version 1_0_0 wrote it`() {
+        val item = CloudItems.of(MasterBackup(bills = listOf(bill(null).copy(uid = "u")))).getValue("u")
+        assertEquals("""{"k":"bill","v":1,"d":{"id":0,"billType":"ELECTRICITY","provider":"AVVNL","refNo":"K1","amount":1960.0,""" +
+            """"dueDate":1797379200000,"status":"UNPAID","paidDate":null,"billImageUris":null,"notes":null,"timestamp":9,"uid":null},"a":null}""",
+            item.plaintext)
+    }
+
+    @Test
+    fun `an older app that drops bill details cannot take them from this device`() {
+        val server = FakeServer()
+        val details = """{"meterNo":"M1","units":"245"}"""
+        val a = Device(MasterBackup(bills = listOf(bill(details))), server, key)
+        val b = Device(MasterBackup(), server, key)
+        a.round(); b.round()
+        assertEquals(details, b.vault.bills.single().details)
+
+        // Version 1.0.0 marks it paid: it has never heard of `details`, so its copy has none.
+        val uid = a.vault.bills.single().uid!!
+        val stripped = CloudItems.of(MasterBackup(bills = listOf(a.vault.bills.single().copy(status = Bills.PAID, details = null)))).getValue(uid)
+        server.push(listOf(PushItem(uid, server.rows.getValue(uid).seq, blob = VaultCipher(key).sealItem(uid, stripped.plaintext))))
+
+        for (d in listOf(a, b)) {
+            assertEquals(0, d.round().pushed)   // and no tug of war with the old app
+            assertEquals(Bills.PAID, d.vault.bills.single().status)
+            assertEquals(details, d.vault.bills.single().details)
+        }
     }
 }
