@@ -92,6 +92,9 @@ record  ─AES-256-GCM(vault key, AAD "item:<uid>")─▶ blob     picture ─AE
   and a copy that matches it is not an edit. Neither is a record sent again unchanged
   (`CloudItems.ownHash`), nor a leftover on a device that lost its sync position. A device still
   on 1.1.0 can bring records back for everyone: the server can't tell, so update them all.
+- **The position is loaded at start, on both apps.** The phone up to 1.2.0 saved it but never read
+  it back, so every start linked again and undid deletes that had not gone up yet. Fixed in 1.2.1
+  (Android only; the desktop always read its own).
 - Known hashes are of the **local re-serialisation**, never the raw download — otherwise an
   older app would see every record from a newer one as "changed" and ping-pong it forever.
 - `mutate` runs `CloudItems.keepUidsById` (editors that rebuild a record keep its uid);

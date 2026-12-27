@@ -85,6 +85,54 @@ class PhoneVaultTest {
     }
 
     @Test
+    fun `what is deleted or edited just before the app is closed stays that way when it opens again`() {
+        val server = MemServer()
+        val phone = Phone(MasterBackup(logins = listOf(login("Junk", id = 1), login("Gmail", id = 2))), server, key)
+        phone.round()
+        // Closed before the next round could send either change; the position comes from the file.
+        phone.vault = phone.vault.copy(logins = phone.vault.logins.filterNot { it.siteName == "Junk" }.map { it.copy(password = "new") })
+        phone.state = SyncFile.read(SyncFile.write(phone.state))!!
+        phone.round()
+        assertEquals(listOf("Gmail" to "new"), phone.vault.logins.map { it.siteName to it.password })
+        val pc = Computer(MasterBackup(), server, key)
+        pc.round()
+        assertEquals(listOf("Gmail" to "new"), pc.vault.logins.map { it.siteName to it.password })
+    }
+
+    @Test
+    fun `after an old version the bills it stripped get their details back, once, and nothing is doubled`() {
+        val server = MemServer()
+        fun bill(id: Long, provider: String, details: String?) =
+            BillEntity(id = id, billType = "ELECTRICITY", provider = provider, amount = 10.0, dueDate = 1L, details = details)
+        val pc = Computer(MasterBackup(logins = listOf(login("Junk", id = 1)),
+            bills = listOf(bill(1, "Full", "{\"k\":\"1\"}"), bill(2, "Edited", "{\"k\":\"2\"}"), bill(3, "Bare", null))), server, key)
+        pc.round()
+        val phone = Phone(MasterBackup(), server, key)
+        phone.round()
+        // What 1.0.0 left behind: no details, and a position that calls the bills up to date.
+        phone.vault = phone.vault.copy(bills = phone.vault.bills.map { it.copy(details = null) })
+        val stripped = CloudItems.of(phone.vault)
+        phone.state = phone.state.copy(known = phone.state.known.mapValues { (u, k) -> Known(k.seq, stripped[u]?.hash) })
+        // Then a delete and an edit that never went up, and the update.
+        phone.vault = phone.vault.copy(logins = emptyList(),
+            bills = phone.vault.bills.map { if (it.provider == "Edited") it.copy(notes = "mine") else it })
+        phone.state = PhoneVault.recheckBills(phone.state, phone.vault)
+        phone.round()
+        assertEquals(emptyList(), phone.vault.logins)
+        assertEquals(listOf("Bare" to null, "Edited" to null, "Full" to "{\"k\":\"1\"}"),
+            phone.vault.bills.map { it.provider to it.details }.sortedBy { it.first })
+        pc.round()
+        assertEquals(emptyList(), pc.vault.logins)
+        assertEquals(3, pc.vault.bills.size)
+        val edited = pc.vault.bills.single { it.provider == "Edited" }
+        assertEquals("mine" to "{\"k\":\"2\"}", edited.notes to edited.details)
+        val seq = server.seq
+        phone.round(); pc.round(); phone.round()
+        assertEquals(phone.vault.bills.size, 3)
+        assertTrue(server.seq - seq <= 1, "settles")
+    }
+
+    @Test
     fun `nothing clashing - the same vault comes back untouched`() {
         val b = MasterBackup(logins = listOf(login("Gmail", uid = "a"), login("Bank", uid = "b")))
         assertSame(b, PhoneVault.resolveClashes(b))

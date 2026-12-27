@@ -53,6 +53,9 @@ class CloudAccountStore(context: Context) {
 
     fun readSync(): SyncState? = read(syncFile)?.let(SyncFile::read)
 
+    /** Written by 1.1.0 or older: those had no `sent`, every later version always writes it. */
+    fun syncIsFromOldApp(): Boolean = read(syncFile)?.contains("\"sent\":") == false
+
     fun writeSync(state: SyncState) = write(syncFile, SyncFile.write(state))
 
     fun clear() {

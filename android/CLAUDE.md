@@ -42,6 +42,11 @@ the SentinelX handoff, still accurate for the parts this app did not change.
 - **A round is one Room transaction** (read → reconcile → diff-write), so an edit made mid-round
   waits instead of being overwritten. Writes are diffs: a no-op sync doesn't wake every Flow or
   the change observer.
+- **`PhoneCloud` must load the sync position from disk at start** (`store.readSync()` in `init`).
+  Up to 1.2.0 it only ever wrote it, so every start of the app was a "first sync" that merged the
+  whole account back in: a delete not sent yet (app closed within 3 s, or no internet) came back,
+  an unsent edit became a second `(imported)` copy. The first start after 1.1.0 or older also
+  re-checks bills once (`PhoneVault.recheckBills`), because 1.0.0 dropped their `details`.
 - **Sync runs only while unsealed**: on unseal, 3 s after a change (Room `InvalidationTracker`),
   every 60 s. Sealing stops it (`isLocked` setter → `PhoneCloud.onLocked`).
 - **Unlock is "password once, then fingerprint".** The account password at sign-in, then the

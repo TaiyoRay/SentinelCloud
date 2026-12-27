@@ -56,6 +56,22 @@ object PhoneVault {
         return CloudSync.Plan(q.backup, q.state, q.pending, p.pulled, p.overwritten, p.firstJoin)
     }
 
+    /**
+     * Once, on the first start after an old version. 1.0.0 dropped the `details` of every
+     * bill it downloaded and counted the bill as up to date, so they would never arrive.
+     * Winds the position back so that the next pull offers the bills without details again.
+     * Everything else in that pull is already known at its seq and is skipped, and a bill
+     * edited here since the last sync is left out: that edit still has to go up.
+     */
+    fun recheckBills(state: SyncState, vault: MasterBackup): SyncState {
+        val bare = vault.bills.filter { it.details == null }.mapNotNull { it.uid }.toSet()
+        if (bare.isEmpty()) return state
+        val mine = CloudItems.of(CloudItems.withUids(vault))
+        val again = state.known.filter { (uid, k) -> uid in bare && k.hash != null && k.hash == mine[uid]?.hash }
+        if (again.isEmpty()) return state
+        return state.copy(cursor = 0, known = state.known + again.mapValues { Known(0, it.value.hash) })
+    }
+
     private fun mark(value: String, n: Int) = "${value.trim()} ($n)"
 
     /** Same list back (identity) when nothing clashes. */

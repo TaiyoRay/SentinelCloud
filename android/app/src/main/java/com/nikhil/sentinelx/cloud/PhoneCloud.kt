@@ -63,6 +63,8 @@ class PhoneCloud private constructor(context: Context) {
 
     @Volatile private var stored: CloudAccountStore.Account? = null
     private var syncState = SyncState()
+    /** First start after 1.1.0 or older: see [PhoneVault.recheckBills]. */
+    private var recheckBills = false
     /** The vault as the last round left it — recovers uids an editor dropped ([CloudItems.keepUidsById]). */
     private var lastSeen: MasterBackup? = null
     @Volatile private var unlocked = false
@@ -81,6 +83,13 @@ class PhoneCloud private constructor(context: Context) {
     init {
         stored = store.readAccount()
         account = stored?.let { Account(it.server, it.username, it.isAdmin) }
+        // Back to where the last run left off, before any round can start (one worker, in
+        // order). Without it every start of the app is a "first sync", which merges the whole
+        // account back in: a delete that had not been sent yet comes back, and an edit
+        // becomes a second "(imported)" copy.
+        if (stored != null) worker.execute {
+            store.readSync()?.let { syncState = it; recheckBills = store.syncIsFromOldApp() }
+        }
     }
 
     // ── the seal ──────────────────────────────────────────────────────────────
@@ -346,6 +355,10 @@ class PhoneCloud private constructor(context: Context) {
             val cipher = VaultCipher(Base64.getDecoder().decode(s.vaultKey))
             val engine = CloudSync(cipher)
 
+            if (recheckBills) {
+                syncState = PhoneVault.recheckBills(syncState, RoomVault.read(db))
+                recheckBills = false
+            }
             val pulled = engine.pull(api, syncState.cursor)
             if (gen != generation) return
 
